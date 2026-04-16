@@ -10,7 +10,17 @@ import aioboto3
 from openai import AsyncOpenAI, AsyncAzureOpenAI, RateLimitError
 
 logger = logging.getLogger("temporal-graphrag.llm")
-
+# =========================================================
+# 🔴 [修改点 1] 新增：在类定义之前，直接写死您的配置常量
+# =========================================================
+# MY_LLM_URL = "https://api.siliconflow.cn/v1"   # 您的 vLLM 地址
+MY_LLM_URL = "http://10.82.1.147:9251/v1"   # 您的 vLLM 地址
+# MY_LLM_KEY = "sk-hpzintzuawjygaiveruahkflcuhmzhvcupdwspdzguxypjzc"                      # 您的 vLLM Key
+MY_LLM_KEY = "EMPTY"
+MY_EMBED_URL = "https://api.chatanywhere.tech/v1"   # 您的中转 Embedding 地址
+MY_EMBED_KEY = "sk-82xzZJ4vXtuEDGi1rq1uUPio7h5EF9C2BLXE0k1fqp2jFQVK"   
+# MY_EMBED_KEY = "sk-h189olGDZBp2Lgr9Zlvk2TDLJ0GaYGL7FGYeIZABNeG0WqF6"       # 您的中转 Key
+# =========================================================
 
 class LLMClientManager:
     """Manages LLM client instances with dependency injection.
@@ -20,6 +30,8 @@ class LLMClientManager:
     
     def __init__(self):
         self._openai_client: Optional[AsyncOpenAI] = None
+        # 🔴 [修改点 2] 新增：初始化 Embedding 专用客户端变量
+        self._embedding_client = None
         self._openai_client_config: Dict[str, Optional[str]] = {}  # Track api_key and base_url
         self._azure_client: Optional[AsyncAzureOpenAI] = None
         self._bedrock_session: Optional[Any] = None
@@ -33,29 +45,50 @@ class LLMClientManager:
     ) -> AsyncOpenAI:
         """Get or create OpenAI client instance."""
         # Get defaults from environment
-        env_api_key = os.getenv("OPENAI_API_KEY_TEMPORALRAG") or os.getenv("OPENAI_API_KEY")
-        env_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        # env_api_key = os.getenv("OPENAI_API_KEY_TEMPORALRAG") or os.getenv("OPENAI_API_KEY")
+        # env_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
         
-        # Use provided values or fall back to environment
-        final_api_key = api_key or env_api_key
-        final_base_url = base_url or env_base_url
+        # # Use provided values or fall back to environment
+        # final_api_key = api_key or env_api_key
+        # final_base_url = base_url or env_base_url
         
-        # Check if we need to recreate the client
-        # Recreate if client doesn't exist or config changed
-        config_changed = (
-            self._openai_client is None or
-            self._openai_client_config.get("api_key") != final_api_key or
-            self._openai_client_config.get("base_url") != final_base_url
-        )
+        # # Check if we need to recreate the client
+        # # Recreate if client doesn't exist or config changed
+        # config_changed = (
+        #     self._openai_client is None or
+        #     self._openai_client_config.get("api_key") != final_api_key or
+        #     self._openai_client_config.get("base_url") != final_base_url
+        # )
         
-        if config_changed:
-            self._openai_client = AsyncOpenAI(api_key=final_api_key, base_url=final_base_url)
-            self._openai_client_config = {
-                "api_key": final_api_key,
-                "base_url": final_base_url
-            }
+        # if config_changed:
+        #     self._openai_client = AsyncOpenAI(api_key=final_api_key, base_url=final_base_url)
+        #     self._openai_client_config = {
+        #         "api_key": final_api_key,
+        #         "base_url": final_base_url
+        #     }
+        
+        # return self._openai_client
+        if self._openai_client is None:
+            # 原代码逻辑是读取环境变量或参数
+            # env_api_key = os.getenv("OPENAI_API_KEY") ... (删除或注释掉)
+            
+            # --- 新逻辑 ---
+            print(f"🚀 [Hardcode] 正在连接本地 LLM: {MY_LLM_URL}")
+            self._openai_client = AsyncOpenAI(
+                api_key=MY_LLM_KEY, 
+                base_url=MY_LLM_URL
+            )
         
         return self._openai_client
+    
+    def get_embedding_client(self) -> AsyncOpenAI:
+        if self._embedding_client is None:
+            print(f"🔗 [Hardcode] 正在连接中转 Embedding: {MY_EMBED_URL}")
+            self._embedding_client = AsyncOpenAI(
+                api_key=MY_EMBED_KEY, 
+                base_url=MY_EMBED_URL
+            )
+        return self._embedding_client
     
     def get_azure_client(self) -> AsyncAzureOpenAI:
         """Get or create Azure OpenAI client instance."""
@@ -108,7 +141,7 @@ class LLMClientManager:
         if self._azure_client is not None:
             await self._azure_client.close()
             self._azure_client = None
-        
+        if self._embedding_client: await self._embedding_client.close()
         # Bedrock and Gemini clients don't need explicit closing
         self._bedrock_session = None
         self._gemini_client = None

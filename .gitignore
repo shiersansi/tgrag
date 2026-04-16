@@ -1,9 +1,17 @@
 
 graph_storage/*
 graph_output/*
+graph_output*/
+output*/
+evaluation/*
+egolife_new/graph_output*/
+temp_inspect_*/
+temp_frames/
+*.pid
+nohup.out
+
 *__pycache__*
 .env
-evaluation/*
 
 *.json
 *.log

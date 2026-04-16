@@ -11,6 +11,8 @@ import logging
 
 # Import from new modules
 from ..config.prompts import get_prompt_manager, GRAPH_FIELD_SEP
+# --- 【新增】引入 EgoLife 时间解析器 ---
+from ..temporal.normalizer import parse_egolife_time
 from ..temporal.operations import (
     enhanced_infer_timestamp_level,
     enhanced_normalize_timestamp,
@@ -154,6 +156,43 @@ async def _handle_single_entity_extraction(
     logger.debug(f"Entity extraction processing: name='{entity_name}', type='{entity_type}', description='{entity_description[:50]}...'")
 
     # Enhanced timestamp processing with enhanced temporal normalizer
+      # is_egolife_time = entity_name.upper().startswith("DAY")
+    
+    # if entity_type.lower() in PROMPTS['DEFAULT_TEMPORAL_HIERARCHY'] or is_egolife_time:
+        
+    #     # 如果是 EgoLife 格式，我们要手动修正 entity_type
+    #     # 否则 building_temporal_hierarchy 找不到对应层级会报错
+    #     if is_egolife_time:
+    #         parts = entity_name.split('_')
+    #         p_len = len(parts)
+            
+    #         # --- [修改点] 重新定义层级 (0=Highest=Hour) ---
+    #         if p_len >= 4:   
+    #             # 例如: DAY6_H15_M00_S30 -> timestamp (Level 2)
+    #             custom_type = "timestamp"
+    #             level_int = 2
+    #         elif p_len == 3: 
+    #             # 例如: DAY6_H15_M00 -> minute (Level 1)
+    #             custom_type = "minute"
+    #             level_int = 1
+    #         elif p_len == 2: 
+    #             # 例如: DAY6_H15 -> hour (Level 0 - 最高级)
+    #             custom_type = "hour"
+    #             level_int = 0
+    #         else:            
+    #             # 如果只有 "DAY6" (p_len=1)，强制归为 hour (Level 0)
+    #             # 这样可以防止出现孤立的 Day 节点，让所有内容都挂在 hour 树下
+    #             custom_type = "hour"
+    #             level_int = 0
+                
+    #         return dict(
+    #             entity_name=entity_name,
+    #             entity_type=custom_type,
+    #             description=entity_description,
+    #             source_id=entity_source_id,
+    #             is_temporal=True,
+    #             level=level_int, # <--- 传递修正后的 level
+    #         )
     if entity_type.lower() in PROMPTS['DEFAULT_TEMPORAL_HIERARCHY']:
         try:
             # Use centralized temporal normalizer for consistent timestamp normalization
@@ -762,475 +801,955 @@ def _convert_to_temporal_quadruples(
     return quadruples
 
 
-# Main function: extract_entities
+from ..temporal.normalizer import parse_egolife_time
+
+# async def extract_entities(
+#         chunks: dict,
+#         knwoledge_graph_inst: Any,
+#         entity_vdb: Any,
+#         relation_vdb: Any,
+#         entity_vdb_new: Any,
+#         global_config: dict,
+#         using_amazon_bedrock: bool = False,
+# ) -> tuple[Any, list[str], list]:
+#     """
+#     【终极重写版】专为 EgoLife 长视频定制的实体与关系抽取！
+#     特点：
+#     1. 拒绝 Gleaning 循环，每个 Chunk 只调用一次 LLM，极速且省钱。
+#     2. 拒绝大模型猜时间，直接读取 Metadata 转化为绝对秒数 (start_sec)。
+#     3. 采用“索引溯源”，图谱边上只挂载 source_id 和 start_sec，不存冗余的原文本。
+#     4. 完美修复了 prompt 变量缺失和 VectorDB 节点获取报错的问题。
+#     """
+#     use_llm_func: callable = global_config["best_model_func"]
+#     entity_extraction_prompt = PROMPTS["temporal_entity_extraction_new"]
+    
+#     logger.info(f"🚀 Starting fast extraction for {len(chunks)} EgoLife video chunks...")
+
+#     # 并发控制，防止请求过多
+#     sem = asyncio.Semaphore(global_config.get("best_model_max_async", 16))
+    
+#     # 【核心修复】：准备一个字典，用来边抽边收集实体，避免最后去底层查库
+#     collected_entities_for_vdb = {}
+#     collected_relations_for_vdb = {}  # 👈 【新增】准备一个收集关系的字典！
+
+#     async def _process_single_chunk(chunk_id: str, chunk_data: dict):
+#         async with sem:
+#             # 1. 提取我们透传过来的时间和文本
+#             content = chunk_data.get("content", "")
+#             date_str = chunk_data.get("date", "DAY1")
+#             start_time_str = chunk_data.get("start_time", "00000000")
+            
+#             # 计算绝对秒数
+#             start_sec = parse_egolife_time(date_str, start_time_str)
+#             timestamp_key = f"sec_{start_sec}" # 作为后续合并的唯一时间键
+
+#             # 2. 单次调用大模型 (不再反复 Gleaning)
+#             # 【核心修复】：传入所有必须的 delimiter 变量，防止 KeyError
+#             # 2. 单次调用大模型 (加入防崩溃自动重试机制)
+#             hint_prompt = entity_extraction_prompt.format(
+#                 input_text=content,
+#                 tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+#                 record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+#                 completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"]
+#             )
+            
+#             max_retries = 3
+#             raw_result = None
+#             for attempt in range(max_retries):
+#                 try:
+#                     raw_result = await use_llm_func(hint_prompt)
+#                     break # 成功则跳出循环
+#                 except Exception as e:
+#                     logger.warning(f"⚠️ Chunk {chunk_id} 超时/报错 (尝试 {attempt+1}/{max_retries}): {e}")
+#                     if attempt == max_retries - 1:
+#                         logger.error(f"❌ Chunk {chunk_id} 在 {max_retries} 次尝试后彻底失败。")
+#                         return # 彻底失败才跳过
+#                     await asyncio.sleep(5) # 休息 5 秒钟再试，缓解 LLM 压力
+            
+#             if not raw_result: return
+#             final_result = raw_result[0] if isinstance(raw_result, (list, tuple)) else str(raw_result)
+            
+#             if len(final_result) < 10: return
+
+#             # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+#             records = split_string_by_multi_markers(
+#                 final_result, 
+#                 [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]]
+#             )
+            
+#             for record in records:
+#                 match = re.search(r"\((.*)\)", record.strip())
+#                 if not match: continue
+                
+#                 # 分割并清洗属性 (去掉多余的引号和空格)
+#                 attrs = []
+#                 for a in split_string_by_multi_markers(match.group(1), [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]):
+#                     attrs.append(a.strip().strip('"').strip("'"))
+
+#                 if len(attrs) < 3: continue
+                
+#                 record_type = attrs[0].lower()
+                
+#                 # --- A. 如果抽出的是实体 (Entity) ---
+#                 if "entity" in record_type and len(attrs) >= 4:
+#                     entity_name = attrs[1].upper()
+#                     entity_type = attrs[2].upper()
+#                     desc = attrs[3]
+                    
+#                     # 写入图数据库的节点，只存 source_id
+#                     await knwoledge_graph_inst.upsert_node(
+#                         entity_name,
+#                         node_data={
+#                             "entity_type": entity_type,
+#                             "description": desc,
+#                             "source_id": chunk_id 
+#                         }
+#                     )
+                    
+#                     # 【顺手收集】：存入字典，留给后面的向量数据库使用
+#                     collected_entities_for_vdb[entity_name] = {
+#                         "content": f"{entity_name} {desc}",
+#                         "entity_name": entity_name
+#                     }
+                
+#                 # --- B. 如果抽出的是关系 (Relationship) ---
+#                 elif "relationship" in record_type and len(attrs) >= 4:
+#                     # 兼容 LLM 可能带时间也可能不带时间的输出格式 (防患于未然)
+#                     src = attrs[2].upper() if len(attrs) >= 5 else attrs[1].upper()
+#                     tgt = attrs[3].upper() if len(attrs) >= 5 else attrs[2].upper()
+#                     desc = attrs[4] if len(attrs) >= 5 else attrs[3]
+                    
+#                     # 确保两端节点存在
+#                     for node_name in [src, tgt]:
+#                         if not await knwoledge_graph_inst.has_node(node_name):
+#                             await knwoledge_graph_inst.upsert_node(node_name, node_data={"entity_type": "UNKNOWN", "source_id": chunk_id})
+                    
+#                     # 写入边！挂载绝对秒数和溯源 ID
+#                     await knwoledge_graph_inst.upsert_edge(
+#                         src, tgt,
+#                         edge_data={
+#                             "weight": 1.0,
+#                             "description": {timestamp_key: desc},
+#                             "source_id": {timestamp_key: chunk_id}, # 溯源钥匙
+#                             "start_sec": start_sec,                 # 物理时间标尺！
+#                             "order": 1
+#                         }
+#                     )
+
+#                     # 👈 【新增】：把关系的描述也收集起来，这是 Agent 检索的唯一入口！
+#                     # 必须按照 src_tgt_timestamp 的格式拼接，配合 querying.py 里的解析
+#                     rel_id = f"{src}_{tgt}_{timestamp_key}"
+#                     collected_relations_for_vdb[rel_id] = {
+#                         "content": desc,
+#                         "entity_name": rel_id
+#                     }
+
+#     # 启动所有 chunk 的处理任务
+#     tasks = [_process_single_chunk(cid, cdata) for cid, cdata in chunks.items()]
+#     await asyncio.gather(*tasks)
+    
+#     logger.info("✅ EgoLife Entity & Relation Extraction Complete!")
+    
+#     # 填装 Vector DB (保留原有的实体向量检索功能)
+#     # 填装 Vector DB (保留原有的实体向量检索功能)
+#     if entity_vdb is not None and len(collected_entities_for_vdb) > 0:
+#         data_for_vdb = {
+#             compute_mdhash_id(ent_name, prefix="ent-"): vdb_data
+#             for ent_name, vdb_data in collected_entities_for_vdb.items()
+#         }
+#         await entity_vdb.upsert(data_for_vdb)
+
+#     # 👈 【新增】：填装关系向量数据库！补全大动脉！
+#     if relation_vdb is not None and len(collected_relations_for_vdb) > 0:
+#         data_for_rel_vdb = {
+#             compute_mdhash_id(rel_id, prefix="rel-"): vdb_data
+#             for rel_id, vdb_data in collected_relations_for_vdb.items()
+#         }
+#         await relation_vdb.upsert(data_for_rel_vdb)
+
+#     # 返回更新后的图谱，不生成额外的时间树，不需要返回四元组
+#     return knwoledge_graph_inst, [], []
+import re
+import asyncio
+from typing import Any
+from collections import defaultdict
+from ..utils.helpers import logger, split_string_by_multi_markers, pack_user_ass_to_openai_messages
+from ..utils.hashing import compute_mdhash_id
+# 假设 parse_egolife_time 已经在这个文件中定义或导入
+
+# async def extract_entities(
+#         chunks: dict,
+#         knwoledge_graph_inst: Any,
+#         entity_vdb: Any,
+#         relation_vdb: Any,
+#         entity_vdb_new: Any,
+#         global_config: dict,
+#         using_amazon_bedrock: bool = False,
+# ) -> tuple[Any, list[str], list]:
+#     """
+#     【完全体版】专为 EgoLife 长视频定制的实体与关系抽取！
+#     特点：
+#     1. 恢复 TG-RAG 原生多轮对话拾遗 (Gleaning) 机制，极限榨取遗漏信息。
+#     2. 拒绝大模型猜时间，直接读取 Metadata 转化为绝对秒数 (start_sec)。
+#     3. 采用“索引溯源”，图谱边上只挂载 source_id 和 start_sec，不存冗余的原文本。
+#     """
+#     use_llm_func: callable = global_config["best_model_func"]
+#     entity_extract_max_gleaning = global_config.get("entity_extract_max_gleaning", 1)
+    
+#     # 加载提示词
+#     entity_extraction_prompt = PROMPTS["temporal_entity_extraction_new"]
+#     continue_prompt = PROMPTS["entiti_continue_extraction"]
+#     if_loop_prompt = PROMPTS["entiti_if_loop_extraction"]
+    
+#     logger.info(f"🚀 Starting rigorous extraction for {len(chunks)} EgoLife chunks (Gleaning={entity_extract_max_gleaning})...")
+
+#     # 并发控制，既然模型变强了，这里可以根据你的 API 限流度自由设置
+#     sem = asyncio.Semaphore(global_config.get("best_model_max_async", 16))
+    
+    
+#     # 准备字典，用来边抽边收集，避免最后去底层查库
+#     collected_entities_for_vdb = {}
+#     collected_relations_for_vdb = {}
+
+#     async def _process_single_chunk(chunk_id: str, chunk_data: dict):
+#         async with sem:
+#             # 1. 提取时间和文本，计算绝对秒数
+#             content = chunk_data.get("content", "")
+#             date_str = chunk_data.get("date", "DAY1")
+#             start_time_str = chunk_data.get("start_time", "00000000")
+#             start_sec = parse_egolife_time(date_str, start_time_str)
+#             timestamp_key = f"sec_{start_sec}"
+
+#             # 2. 构建初始提取 Prompt
+#             hint_prompt = entity_extraction_prompt.format(
+#                 input_text=content,
+#                 tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+#                 record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+#                 completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"]
+#             )
+            
+#             # --- 第 1 轮：初始全量抽取 (带重试防抖) ---
+#             max_retries = 3
+#             raw_result = None
+#             for attempt in range(max_retries):
+#                 try:
+#                     raw_result = await use_llm_func(hint_prompt)
+#                     break 
+#                 except Exception as e:
+#                     logger.warning(f"⚠️ Chunk {chunk_id} 初次抽取报错 (尝试 {attempt+1}/{max_retries}): {e}")
+#                     if attempt == max_retries - 1: 
+#                         # 【新增的终极报错日志】：3次尝试全失败后大声喊出来！
+#                         logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 在 {max_retries} 次尝试后彻底失败，已放弃该视频块的抽取！")
+#                         return 
+#                     await asyncio.sleep(5)
+            
+#             if not raw_result: 
+#                 # 【新增的空结果报错日志】
+#                 logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 抽取结果完全为空 (返回None)，已放弃该视频块！")
+#                 return 
+                
+#             final_result = raw_result[0] if isinstance(raw_result, (list, tuple)) else str(raw_result)
+            
+#             # 【新增的废话过滤报错日志】
+#             if len(final_result) < 10:
+#                 logger.warning(f"🚫 Chunk {chunk_id} 提取内容过短 ('{final_result}')，模型可能拒绝回答或未找到实体，跳过。")
+#                 return
+
+#             # --- 第 2 轮及以后：TG-RAG 原生多轮对话拾遗 (Gleaning) ---
+#             if entity_extract_max_gleaning > 0:
+#                 # 按照原版逻辑，打包首轮对话历史
+#                 history = pack_user_ass_to_openai_messages(hint_prompt, final_result, using_amazon_bedrock)
+                
+#                 for now_glean_index in range(entity_extract_max_gleaning):
+#                     # 追问：你漏掉了实体，继续补充
+#                     try:
+#                         raw_glean_result = await use_llm_func(continue_prompt, history_messages=history)
+#                         glean_result = raw_glean_result[0] if isinstance(raw_glean_result, (list, tuple)) else str(raw_glean_result)
+#                     except Exception as e:
+#                         logger.info(f"⚠️ Chunk {chunk_id} 拾遗过程报错: {e}")
+#                         glean_result = ''
+
+#                     if not glean_result: break
+
+#                     # 将新抽取的内容追加到总结果中，并更新对话历史
+#                     history += pack_user_ass_to_openai_messages(continue_prompt, glean_result, using_amazon_bedrock)
+#                     final_result += glean_result
+                    
+#                     # 如果达到了最大拾遗次数，直接退出
+#                     if now_glean_index == entity_extract_max_gleaning - 1:
+#                         break
+
+#                     # 验证循环：问大模型“还有漏掉的吗？”
+#                     try:
+#                         raw_loop_result = await use_llm_func(if_loop_prompt, history_messages=history)
+#                         if_loop_result = raw_loop_result[0] if isinstance(raw_loop_result, (list, tuple)) else str(raw_loop_result)
+#                         if_loop_result = if_loop_result.strip().strip('"').strip("'").lower()
+#                     except Exception as e:
+#                         logger.info(f"⚠️ Chunk {chunk_id} 循环验证报错: {e}")
+#                         if_loop_result = ''
+                    
+#                     if if_loop_result != "yes":
+#                         break
+            
+#             if len(final_result) < 10: return
+
+#             # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+# # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+#             records = split_string_by_multi_markers(
+#                 final_result, 
+#                 [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]]
+#             )
+            
+#             # 【新增探头】：统计一下这个 chunk 到底成功解析了多少条
+#             valid_entity_count = 0
+#             valid_relation_count = 0
+            
+#             for record in records:
+#                 if not record.strip(): continue # 正常的空行，跳过
+                
+#                 match = re.search(r"\((.*)\)", record.strip())
+#                 if not match: 
+#                     # ⚠️ 抓到了！LLM 没写括号！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 格式错误，找不到外层括号，丢弃此行 -> {record.strip()[:60]}...")
+#                     continue
+                
+#                 attrs = []
+#                 for a in split_string_by_multi_markers(match.group(1), [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]):
+#                     attrs.append(a.strip().strip('"').strip("'"))
+
+#                 if len(attrs) < 3: 
+#                     # ⚠️ 抓到了！分隔符打错了！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 字段数量不足 3 个，丢弃此行 -> {attrs}")
+#                     continue
+                
+#                 record_type = attrs[0].lower()
+                
+#                 # --- A. 处理实体 ---
+#                 if "entity" in record_type and len(attrs) >= 4:
+#                     valid_entity_count += 1
+#                     entity_name = attrs[1].upper()
+#                     entity_type = attrs[2].upper()
+#                     desc = attrs[3]
+                    
+#                     await knwoledge_graph_inst.upsert_node(
+#                         entity_name,
+#                         node_data={
+#                             "entity_type": entity_type,
+#                             "description": desc,
+#                             "source_id": chunk_id 
+#                         }
+#                     )
+                    
+#                     collected_entities_for_vdb[entity_name] = {
+#                         "content": f"{entity_name} {desc}",
+#                         "entity_name": entity_name
+#                     }
+                
+#                 # --- B. 处理关系 ---
+#                 elif "relationship" in record_type and len(attrs) >= 4:
+#                     valid_relation_count += 1
+#                     src = attrs[2].upper() if len(attrs) >= 5 else attrs[1].upper()
+#                     tgt = attrs[3].upper() if len(attrs) >= 5 else attrs[2].upper()
+#                     desc = attrs[4] if len(attrs) >= 5 else attrs[3]
+                    
+#                     for node_name in [src, tgt]:
+#                         if not await knwoledge_graph_inst.has_node(node_name):
+#                             await knwoledge_graph_inst.upsert_node(node_name, node_data={"entity_type": "UNKNOWN", "source_id": chunk_id})
+                    
+#                     new_edge_data = {
+#                         "weight": 1.0,
+#                         "description": {timestamp_key: desc},
+#                         "source_id": {timestamp_key: chunk_id},
+#                         "start_sec": start_sec,
+#                         "order": 1
+#                     }
+                    
+#                     if await knwoledge_graph_inst.has_edge(src, tgt):
+#                         old_edge = await knwoledge_graph_inst.get_edge(src, tgt)
+#                         if old_edge:
+#                             old_desc = old_edge.get("description", {})
+#                             old_source = old_edge.get("source_id", {})
+                            
+#                             if isinstance(old_desc, dict):
+#                                 if timestamp_key in old_desc:
+#                                     old_desc[timestamp_key] = f"{old_desc[timestamp_key]} AND {desc}"
+#                                 else:
+#                                     old_desc[timestamp_key] = desc
+#                                 new_edge_data["description"] = old_desc
+                            
+#                             if isinstance(old_source, dict):
+#                                 old_source[timestamp_key] = chunk_id
+#                                 new_edge_data["source_id"] = old_source
+                                
+#                             new_edge_data["weight"] = old_edge.get("weight", 0.0) + 1.0
+
+#                     await knwoledge_graph_inst.upsert_edge(src, tgt, edge_data=new_edge_data)
+
+#                     rel_id = f"{src}_{tgt}_{timestamp_key}"
+#                     full_semantic_content = f"{src} {desc} {tgt}"
+                    
+#                     if rel_id in collected_relations_for_vdb:
+#                         collected_relations_for_vdb[rel_id]["content"] += f". AND {full_semantic_content}"
+#                     else:
+#                         collected_relations_for_vdb[rel_id] = {
+#                             "content": full_semantic_content,
+#                             "entity_name": rel_id
+#                         }
+#                 else:
+#                     # ⚠️ 抓到了！大模型把 relationship 拼错了，或者漏了字段！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 未知类型或字段不足4个，丢弃此行 -> {attrs}")
+
+#             # ==========================================
+#             # 【终极防漏网之鱼检测】：如果忙活了半天，实体和关系都是 0？
+#             # ==========================================
+#             if valid_entity_count == 0 and valid_relation_count == 0:
+#                 logger.error(f"🚨🚨🚨 警报: Chunk {chunk_id} 模型生成了内容，但经过正则过滤后，提取到的实体和关系均为 0！")
+#                 # 打印出模型到底瞎说了什么，方便你调整 Prompt
+#                 logger.debug(f"🚨 模型原样输出为:\n{final_result[:500]}...")
+
+#     # 启动异步并发抽取
+#     tasks = [_process_single_chunk(cid, cdata) for cid, cdata in chunks.items()]
+#     await asyncio.gather(*tasks)
+    
+#     logger.info("✅ EgoLife Entity & Relation Extraction Complete (with Multi-turn Gleaning)!")
+    
+#     # 填装 Vector DB
+#     if entity_vdb is not None and len(collected_entities_for_vdb) > 0:
+#         data_for_vdb = {
+#             compute_mdhash_id(ent_name, prefix="ent-"): vdb_data
+#             for ent_name, vdb_data in collected_entities_for_vdb.items()
+#         }
+#         await entity_vdb.upsert(data_for_vdb)
+
+#     if relation_vdb is not None and len(collected_relations_for_vdb) > 0:
+#         data_for_rel_vdb = {
+#             compute_mdhash_id(rel_id, prefix="rel-"): vdb_data
+#             for rel_id, vdb_data in collected_relations_for_vdb.items()
+#         }
+#         await relation_vdb.upsert(data_for_rel_vdb)
+
+#     return knwoledge_graph_inst, [], []
+# async def extract_entities(
+#         chunks: dict,
+#         knwoledge_graph_inst: Any,
+#         entity_vdb: Any,
+#         relation_vdb: Any,
+#         entity_vdb_new: Any,
+#         global_config: dict,
+#         using_amazon_bedrock: bool = False,
+# ) -> tuple[Any, list[str], list]:
+#     """
+#     【完全体版】专为 EgoLife 长视频定制的实体与关系抽取！
+#     特点：
+#     1. 恢复 TG-RAG 原生多轮对话拾遗 (Gleaning) 机制，极限榨取遗漏信息。
+#     2. 拒绝大模型猜时间，直接读取 Metadata 转化为绝对秒数 (start_sec)。
+#     3. 采用“索引溯源”，图谱边上只挂载 source_id 和 start_sec，不存冗余的原文本。
+#     """
+#     use_llm_func: callable = global_config["best_model_func"]
+#     entity_extract_max_gleaning = global_config.get("entity_extract_max_gleaning", 1)
+    
+#     # 加载提示词
+#     entity_extraction_prompt = PROMPTS["temporal_entity_extraction_new"]
+#     continue_prompt = PROMPTS["entiti_continue_extraction"]
+#     if_loop_prompt = PROMPTS["entiti_if_loop_extraction"]
+    
+#     logger.info(f"🚀 Starting rigorous extraction for {len(chunks)} EgoLife chunks (Gleaning={entity_extract_max_gleaning})...")
+
+#     # 并发控制，既然模型变强了，这里可以根据你的 API 限流度自由设置
+#     sem = asyncio.Semaphore(2)
+    
+    
+#     # 准备字典，用来边抽边收集，避免最后去底层查库
+#     collected_entities_for_vdb = {}
+#     collected_relations_for_vdb = {}
+
+#     async def _process_single_chunk(chunk_id: str, chunk_data: dict):
+#         async with sem:
+#             # 1. 提取时间和文本，计算绝对秒数
+#             content = chunk_data.get("content", "")
+#             date_str = chunk_data.get("date", "DAY1")
+#             start_time_str = chunk_data.get("start_time", "00000000")
+#             start_sec = parse_egolife_time(date_str, start_time_str)
+#             timestamp_key = f"sec_{start_sec}"
+
+#             # 2. 构建初始提取 Prompt
+#             hint_prompt = entity_extraction_prompt.format(
+#                 input_text=content,
+#                 tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+#                 record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+#                 completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"]
+#             )
+            
+#             # --- 第 1 轮：初始全量抽取 (带重试防抖) ---
+#             max_retries = 3
+#             raw_result = None
+#             for attempt in range(max_retries):
+#                 try:
+#                     raw_result = await use_llm_func(hint_prompt)
+#                     break 
+#                 except Exception as e:
+#                     logger.warning(f"⚠️ Chunk {chunk_id} 初次抽取报错 (尝试 {attempt+1}/{max_retries}): {e}")
+#                     if attempt == max_retries - 1: 
+#                         # 【新增的终极报错日志】：3次尝试全失败后大声喊出来！
+#                         logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 在 {max_retries} 次尝试后彻底失败，已放弃该视频块的抽取！")
+#                         return 
+#                     await asyncio.sleep(5)
+            
+#             if not raw_result: 
+#                 # 【新增的空结果报错日志】
+#                 logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 抽取结果完全为空 (返回None)，已放弃该视频块！")
+#                 return 
+                
+#             final_result = raw_result[0] if isinstance(raw_result, (list, tuple)) else str(raw_result)
+            
+#             # 【新增的废话过滤报错日志】
+#             if len(final_result) < 10:
+#                 logger.warning(f"🚫 Chunk {chunk_id} 提取内容过短 ('{final_result}')，模型可能拒绝回答或未找到实体，跳过。")
+#                 return
+
+#             # --- 第 2 轮及以后：TG-RAG 原生多轮对话拾遗 (Gleaning) ---
+#             if entity_extract_max_gleaning > 0:
+#                 # 按照原版逻辑，打包首轮对话历史
+#                 history = pack_user_ass_to_openai_messages(hint_prompt, final_result, using_amazon_bedrock)
+                
+#                 for now_glean_index in range(entity_extract_max_gleaning):
+#                     # 追问：你漏掉了实体，继续补充
+#                     try:
+#                         raw_glean_result = await use_llm_func(continue_prompt, history_messages=history)
+#                         glean_result = raw_glean_result[0] if isinstance(raw_glean_result, (list, tuple)) else str(raw_glean_result)
+#                     except Exception as e:
+#                         logger.info(f"⚠️ Chunk {chunk_id} 拾遗过程报错: {e}")
+#                         glean_result = ''
+
+#                     if not glean_result: break
+
+#                     # 将新抽取的内容追加到总结果中，并更新对话历史
+#                     history += pack_user_ass_to_openai_messages(continue_prompt, glean_result, using_amazon_bedrock)
+#                     final_result += glean_result
+                    
+#                     # 如果达到了最大拾遗次数，直接退出
+#                     if now_glean_index == entity_extract_max_gleaning - 1:
+#                         break
+
+#                     # 验证循环：问大模型“还有漏掉的吗？”
+#                     try:
+#                         raw_loop_result = await use_llm_func(if_loop_prompt, history_messages=history)
+#                         if_loop_result = raw_loop_result[0] if isinstance(raw_loop_result, (list, tuple)) else str(raw_loop_result)
+#                         if_loop_result = if_loop_result.strip().strip('"').strip("'").lower()
+#                     except Exception as e:
+#                         logger.info(f"⚠️ Chunk {chunk_id} 循环验证报错: {e}")
+#                         if_loop_result = ''
+                    
+#                     if if_loop_result != "yes":
+#                         break
+            
+#             if len(final_result) < 10: return
+
+#             # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+# # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+#             records = split_string_by_multi_markers(
+#                 final_result, 
+#                 [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]]
+#             )
+            
+#             # 【新增探头】：统计一下这个 chunk 到底成功解析了多少条
+#             valid_entity_count = 0
+#             valid_relation_count = 0
+            
+#             for record in records:
+#                 if not record.strip(): continue # 正常的空行，跳过
+                
+#                 match = re.search(r"\((.*)\)", record.strip())
+#                 if not match: 
+#                     # ⚠️ 抓到了！LLM 没写括号！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 格式错误，找不到外层括号，丢弃此行 -> {record.strip()[:60]}...")
+#                     continue
+                
+#                 attrs = []
+#                 for a in split_string_by_multi_markers(match.group(1), [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]):
+#                     attrs.append(a.strip().strip('"').strip("'"))
+
+#                 if len(attrs) < 3: 
+#                     # ⚠️ 抓到了！分隔符打错了！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 字段数量不足 3 个，丢弃此行 -> {attrs}")
+#                     continue
+                
+#                 record_type = attrs[0].lower()
+                
+#                 # --- A. 处理实体 ---
+#                 if "entity" in record_type and len(attrs) >= 4:
+#                     valid_entity_count += 1
+#                     entity_name = attrs[1].upper()
+#                     entity_type = attrs[2].upper()
+#                     desc = attrs[3]
+                    
+#                     await knwoledge_graph_inst.upsert_node(
+#                         entity_name,
+#                         node_data={
+#                             "entity_type": entity_type,
+#                             "description": desc,
+#                             "source_id": chunk_id 
+#                         }
+#                     )
+                    
+#                     collected_entities_for_vdb[entity_name] = {
+#                         "content": f"{entity_name} {desc}",
+#                         "entity_name": entity_name
+#                     }
+                
+#                 # --- B. 处理关系 ---
+#                 elif "relationship" in record_type and len(attrs) >= 4:
+#                     valid_relation_count += 1
+#                     src = attrs[2].upper() if len(attrs) >= 5 else attrs[1].upper()
+#                     tgt = attrs[3].upper() if len(attrs) >= 5 else attrs[2].upper()
+#                     desc = attrs[4] if len(attrs) >= 5 else attrs[3]
+                    
+#                     for node_name in [src, tgt]:
+#                         if not await knwoledge_graph_inst.has_node(node_name):
+#                             await knwoledge_graph_inst.upsert_node(node_name, node_data={"entity_type": "UNKNOWN", "source_id": chunk_id})
+                    
+#                     new_edge_data = {
+#                         "weight": 1.0,
+#                         "description": {timestamp_key: desc},
+#                         "source_id": {timestamp_key: chunk_id},
+#                         "start_sec": start_sec,
+#                         "order": 1
+#                     }
+                    
+#                     if await knwoledge_graph_inst.has_edge(src, tgt):
+#                         old_edge = await knwoledge_graph_inst.get_edge(src, tgt)
+#                         if old_edge:
+#                             old_desc = old_edge.get("description", {})
+#                             old_source = old_edge.get("source_id", {})
+                            
+#                             if isinstance(old_desc, dict):
+#                                 if timestamp_key in old_desc:
+#                                     old_desc[timestamp_key] = f"{old_desc[timestamp_key]} AND {desc}"
+#                                 else:
+#                                     old_desc[timestamp_key] = desc
+#                                 new_edge_data["description"] = old_desc
+                            
+#                             if isinstance(old_source, dict):
+#                                 old_source[timestamp_key] = chunk_id
+#                                 new_edge_data["source_id"] = old_source
+                                
+#                             new_edge_data["weight"] = old_edge.get("weight", 0.0) + 1.0
+
+#                     await knwoledge_graph_inst.upsert_edge(src, tgt, edge_data=new_edge_data)
+
+#                     rel_id = f"{src}_{tgt}_{timestamp_key}"
+#                     full_semantic_content = f"{src} {desc} {tgt}"
+                    
+#                     if rel_id in collected_relations_for_vdb:
+#                         collected_relations_for_vdb[rel_id]["content"] += f". AND {full_semantic_content}"
+#                     else:
+#                         collected_relations_for_vdb[rel_id] = {
+#                             "content": full_semantic_content,
+#                             "entity_name": rel_id
+#                         }
+#                 else:
+#                     # ⚠️ 抓到了！大模型把 relationship 拼错了，或者漏了字段！
+#                     logger.warning(f"⚠️ Chunk {chunk_id}: 未知类型或字段不足4个，丢弃此行 -> {attrs}")
+
+#             # ==========================================
+#             # 【终极防漏网之鱼检测】：如果忙活了半天，实体和关系都是 0？
+#             # ==========================================
+#             if valid_entity_count == 0 and valid_relation_count == 0:
+#                 logger.error(f"🚨🚨🚨 警报: Chunk {chunk_id} 模型生成了内容，但经过正则过滤后，提取到的实体和关系均为 0！")
+#                 # 打印出模型到底瞎说了什么，方便你调整 Prompt
+#                 logger.debug(f"🚨 模型原样输出为:\n{final_result[:500]}...")
+
+#     # 启动异步并发抽取
+#     tasks = [_process_single_chunk(cid, cdata) for cid, cdata in chunks.items()]
+#     await asyncio.gather(*tasks)
+    
+#     logger.info("✅ EgoLife Entity & Relation Extraction Complete (with Multi-turn Gleaning)!")
+    
+#     # 填装 Vector DB
+#     if entity_vdb is not None and len(collected_entities_for_vdb) > 0:
+#         data_for_vdb = {
+#             compute_mdhash_id(ent_name, prefix="ent-"): vdb_data
+#             for ent_name, vdb_data in collected_entities_for_vdb.items()
+#         }
+#         await entity_vdb.upsert(data_for_vdb)
+
+#     if relation_vdb is not None and len(collected_relations_for_vdb) > 0:
+#         data_for_rel_vdb = {
+#             compute_mdhash_id(rel_id, prefix="rel-"): vdb_data
+#             for rel_id, vdb_data in collected_relations_for_vdb.items()
+#         }
+#         await relation_vdb.upsert(data_for_rel_vdb)
+
+#     return knwoledge_graph_inst, [], []
+
+import re
+import asyncio
+from typing import Any
+from ..utils.helpers import logger, split_string_by_multi_markers, pack_user_ass_to_openai_messages
+from ..utils.hashing import compute_mdhash_id
+# 请确保 parse_egolife_time 和 PROMPTS 已经在你的文件上下文中正确导入
+
 async def extract_entities(
-        chunks: dict[str, TextChunkSchema],
-        knwoledge_graph_inst: BaseGraphStorage,
-        entity_vdb: BaseVectorStorage,
-        relation_vdb: BaseVectorStorage,
-        entity_vdb_new: BaseVectorStorage,
+        chunks: dict,
+        knwoledge_graph_inst: Any,
+        entity_vdb: Any,
+        relation_vdb: Any,
+        entity_vdb_new: Any,
         global_config: dict,
         using_amazon_bedrock: bool = False,
-) -> tuple[BaseGraphStorage, list[str], List[TemporalQuadruple]]:
+) -> tuple[Any, list[str], list]:
+    """
+    【神级完全体版】专为 EgoLife 长视频定制的实体与关系抽取！
+    特点：
+    1. 恢复 TG-RAG 原生多轮对话拾遗 (Gleaning) 机制，极限榨取遗漏信息。
+    2. 拒绝大模型猜时间，直接读取 Metadata 转化为绝对秒数 (start_sec)。
+    3. 采用“索引溯源”，图谱边上只挂载 source_id 和 start_sec，不存冗余的原文本。
+    4. 带有严密的容错日志和【异步互斥锁】，彻底杜绝高并发导致的数据覆盖！
+    """
     use_llm_func: callable = global_config["best_model_func"]
-    entity_extract_max_gleaning = global_config["entity_extract_max_gleaning"]
-
-    ordered_chunks = list(chunks.items())
-    entity_extract_prompt = PROMPTS["temporal_entity_extraction_new"]
-
-    context_base = dict(
-        tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
-        record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
-        completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"],
-        entity_types=",".join(PROMPTS["DEFAULT_ENTITY_TYPES"]),
-        timestamp_format=json.dumps(PROMPTS["DEFAULT_TIMESTAMP_FORMAT"]),
-        timestamp_types=",".join(PROMPTS["DEFAULT_TEMPORAL_HIERARCHY"])
-    )
+    entity_extract_max_gleaning = global_config.get("entity_extract_max_gleaning", 2)
+    
+    # 加载提示词
+    entity_extraction_prompt = PROMPTS["temporal_entity_extraction_new"]
     continue_prompt = PROMPTS["entiti_continue_extraction"]
     if_loop_prompt = PROMPTS["entiti_if_loop_extraction"]
+    
+    logger.info(f"🚀 Starting rigorous extraction for {len(chunks)} EgoLife chunks (Gleaning={entity_extract_max_gleaning})...")
 
-    already_processed = 0
-    already_entities = 0
-    already_relations = 0
+    # 并发控制，既然模型变强了，这里可以根据你的 API 限流度自由设置
+    sem = asyncio.Semaphore(8)
+    
+    # 👈【核心新增】：全局图谱与字典写入互斥锁，防止并发情况下的数据相互踩踏！
+    graph_write_lock = asyncio.Lock()
+    
+    # 准备字典，用来边抽边收集，避免最后去底层查库
+    collected_entities_for_vdb = {}
+    collected_relations_for_vdb = {}
 
-    async def _process_single_content(chunk_key_dp: tuple[str, TextChunkSchema]):
-        nonlocal already_processed, already_entities, already_relations
-        chunk_key = chunk_key_dp[0]
-        chunk_dp = chunk_key_dp[1]
-        content = chunk_dp["content"]
-        
-        # Retry logic for extraction
-        max_retries = 3
-        for attempt in range(max_retries):
-            logger.info(f"Processing chunk {chunk_key}: Attempt {attempt + 1}/{max_retries}")
-            try:
-                # Try different prompts based on attempt number
-                if attempt == 0:
-                    # Standard prompt
-                    hint_prompt = entity_extract_prompt.format(**context_base, input_text=content)
-                elif attempt == 1:
-                    # Simplified prompt for retry
-                    simplified_prompt = PROMPTS.get("temporal_entity_extraction_old", entity_extract_prompt)
-                    hint_prompt = simplified_prompt.format(**context_base, input_text=content)
-                else:
-                    # Most basic prompt for final attempt
-                    basic_prompt = """Extract entities and relationships from the following text. Focus on companies, financial metrics, and temporal relationships.
+    async def _process_single_chunk(chunk_id: str, chunk_data: dict):
+        async with sem:
+            # 1. 提取时间和文本，计算绝对秒数
+            content = chunk_data.get("content", "")
+            date_str = chunk_data.get("date", "DAY1")
+            start_time_str = chunk_data.get("start_time", "00000000")
+            start_sec = parse_egolife_time(date_str, start_time_str)
+            timestamp_key = f"sec_{start_sec}"
 
-Text: {input_text}
-
-Extract in this format:
-("entity", "entity_name", "entity_type", "description")
-("relationship", "timestamp", "source", "target", "description")
-
-Output:"""
-                    hint_prompt = basic_prompt.format(input_text=content)
+            # 2. 构建初始提取 Prompt
+            hint_prompt = entity_extraction_prompt.format(
+                input_text=content,
+                tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+                record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+                completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"]
+            )
+            
+            # --- 第 1 轮：初始全量抽取 (带重试防抖) ---
+            max_retries = 3
+            raw_result = None
+            for attempt in range(max_retries):
+                try:
+                    raw_result = await use_llm_func(hint_prompt)
+                    break 
+                except Exception as e:
+                    logger.warning(f"⚠️ Chunk {chunk_id} 初次抽取报错 (尝试 {attempt+1}/{max_retries}): {e}")
+                    if attempt == max_retries - 1: 
+                        logger.error(
+                            "Chunk %s 初次抽取最终失败。date=%s start_time=%s text_len=%s error=%r",
+                            chunk_id,
+                            date_str,
+                            start_time_str,
+                            len(content),
+                            e,
+                            exc_info=True,
+                        )
+                        logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 在 {max_retries} 次尝试后彻底失败，已放弃该视频块的抽取！")
+                        return 
+                    await asyncio.sleep(5)
+            
+            if not raw_result: 
+                logger.error(f"❌❌❌ FATAL: Chunk {chunk_id} 抽取结果完全为空 (返回None)，已放弃该视频块！")
+                return 
                 
-                raw_llm_result = await use_llm_func(hint_prompt)
-                logger.info(f"Raw use_llm_func result for chunk {chunk_key}: type={type(raw_llm_result)}, content={repr(raw_llm_result)}")
-                
-                # Handle the response based on its type
-                if isinstance(raw_llm_result, tuple) and len(raw_llm_result) >= 2:
-                    final_result = raw_llm_result[0]
-                    logger.info(f"Extracted response from tuple for chunk {chunk_key}: {repr(final_result)}")
-                elif isinstance(raw_llm_result, list) and len(raw_llm_result) > 0:
-                    first_element = raw_llm_result[0]
-                    if isinstance(first_element, tuple) and len(first_element) >= 2:
-                        final_result = first_element[0]
-                        logger.info(f"Extracted response from tuple in list for chunk {chunk_key}: {repr(final_result)}")
-                    elif isinstance(first_element, str):
-                        final_result = first_element
-                        logger.info(f"Extracted string from list for chunk {chunk_key}: {repr(final_result)}")
-                    else:
-                        final_result = str(first_element)
-                        logger.info(f"Converted list element to string for chunk {chunk_key}: {repr(final_result)}")
-                elif isinstance(raw_llm_result, str):
-                    final_result = raw_llm_result
-                    logger.info(f"Using direct string response for chunk {chunk_key}: {repr(final_result)}")
-                else:
-                    final_result = str(raw_llm_result)
-                    logger.warning(f"Fallback string conversion for chunk {chunk_key}: {repr(final_result)}")
-                
-                # Ensure final_result is a string
-                if not isinstance(final_result, str):
-                    final_result = str(final_result)
-                    logger.warning(f"Final conversion to string for chunk {chunk_key}: {repr(final_result)}")
+            final_result = raw_result[0] if isinstance(raw_result, (list, tuple)) else str(raw_result)
+            
+            if len(final_result) < 10:
+                logger.warning(f"🚫 Chunk {chunk_id} 提取内容过短 ('{final_result}')，模型可能拒绝回答或未找到实体，跳过。")
+                return
 
+            # --- 第 2 轮及以后：TG-RAG 原生多轮对话拾遗 (Gleaning) ---
+            if entity_extract_max_gleaning > 0:
+                # 按照原版逻辑，打包首轮对话历史
                 history = pack_user_ass_to_openai_messages(hint_prompt, final_result, using_amazon_bedrock)
+                
                 for now_glean_index in range(entity_extract_max_gleaning):
+                    # 追问：你漏掉了实体，继续补充
                     try:
                         raw_glean_result = await use_llm_func(continue_prompt, history_messages=history)
-                        # Handle the same response format issues
-                        if isinstance(raw_glean_result, tuple) and len(raw_glean_result) >= 2:
-                            glean_result = raw_glean_result[0]
-                        elif isinstance(raw_glean_result, list) and len(raw_glean_result) > 0:
-                            first_element = raw_glean_result[0]
-                            if isinstance(first_element, tuple) and len(first_element) >= 2:
-                                glean_result = first_element[0]
-                            else:
-                                glean_result = str(first_element)
-                        elif isinstance(raw_glean_result, str):
-                            glean_result = raw_glean_result
-                        else:
-                            glean_result = str(raw_glean_result)
+                        glean_result = raw_glean_result[0] if isinstance(raw_glean_result, (list, tuple)) else str(raw_glean_result)
                     except Exception as e:
-                        logger.info(f"An error occurred during gleaning: {e}")
+                        logger.info(f"⚠️ Chunk {chunk_id} 拾遗过程报错: {e}")
                         glean_result = ''
 
+                    if not glean_result: break
+
+                    # 将新抽取的内容追加到总结果中，并更新对话历史
                     history += pack_user_ass_to_openai_messages(continue_prompt, glean_result, using_amazon_bedrock)
                     final_result += glean_result
+                    
+                    # 如果达到了最大拾遗次数，直接退出
                     if now_glean_index == entity_extract_max_gleaning - 1:
                         break
 
+                    # 验证循环：问大模型“还有漏掉的吗？”
                     try:
-                        raw_loop_result = await use_llm_func(
-                            if_loop_prompt, history_messages=history
-                        )
-                        # Handle the same response format issues
-                        if isinstance(raw_loop_result, tuple) and len(raw_loop_result) >= 2:
-                            if_loop_result = raw_loop_result[0]
-                        elif isinstance(raw_loop_result, list) and len(raw_loop_result) > 0:
-                            first_element = raw_loop_result[0]
-                            if isinstance(first_element, tuple) and len(first_element) >= 2:
-                                if_loop_result = first_element[0]
-                            else:
-                                if_loop_result = str(first_element)
-                        elif isinstance(raw_loop_result, str):
-                            if_loop_result = raw_loop_result
-                        else:
-                            if_loop_result = str(raw_loop_result)
+                        raw_loop_result = await use_llm_func(if_loop_prompt, history_messages=history)
+                        if_loop_result = raw_loop_result[0] if isinstance(raw_loop_result, (list, tuple)) else str(raw_loop_result)
+                        if_loop_result = if_loop_result.strip().strip('"').strip("'").lower()
                     except Exception as e:
-                        logger.info(f"An error occurred during loop check: {e}")
+                        logger.info(f"⚠️ Chunk {chunk_id} 循环验证报错: {e}")
                         if_loop_result = ''
-                    if_loop_result = if_loop_result.strip().strip('"').strip("'").lower()
+                    
                     if if_loop_result != "yes":
                         break
+            
+            if len(final_result) < 10: return
 
-                # Debug: Log the raw LLM response
-                logger.info(f"Processing chunk {chunk_key}: Raw LLM response length: {len(final_result)}")
-                logger.info(f"Raw LLM response for chunk {chunk_key}: {repr(final_result)}")
+            # 3. 解析大模型返回的三元组 (Entity 和 Relationship)
+            records = split_string_by_multi_markers(
+                final_result, 
+                [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]]
+            )
+            
+            # 【新增探头】：统计一下这个 chunk 到底成功解析了多少条
+            valid_entity_count = 0
+            valid_relation_count = 0
+            
+            for record in records:
+                if not record.strip(): continue # 正常的空行，跳过
                 
-                # Check if response is too short or malformed
-                if len(final_result) < 10:
-                    logger.error(f"LLM response is too short for chunk {chunk_key}: length={len(final_result)}, content={repr(final_result)}")
-                    logger.error(f"Original use_llm_func result type: {type(final_result)}")
-                    logger.warning(f"Skipping chunk {chunk_key} due to malformed LLM response")
+                match = re.search(r"\((.*)\)", record.strip())
+                if not match: 
+                    logger.warning(f"⚠️ Chunk {chunk_id}: 格式错误，找不到外层括号，丢弃此行 -> {record.strip()[:60]}...")
                     continue
                 
-                records = split_string_by_multi_markers(
-                    final_result,
-                    [context_base["record_delimiter"], context_base["completion_delimiter"]],
-                )
+                attrs = []
+                for a in split_string_by_multi_markers(match.group(1), [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]):
+                    attrs.append(a.strip().strip('"').strip("'"))
+
+                if len(attrs) < 3: 
+                    logger.warning(f"⚠️ Chunk {chunk_id}: 字段数量不足 3 个，丢弃此行 -> {attrs}")
+                    continue
                 
-                # Debug: Log the initial split results
-                logger.info(f"Initial split for chunk {chunk_key}: {len(records)} records")
-                for i, record in enumerate(records):
-                    logger.info(f"  Record {i}: {record[:200]}...")
-
-                # Handle case where LLM returns a single string that needs to be split
-                if len(records) == 1 and context_base["record_delimiter"] in records[0]:
-                    logger.info(f"Re-splitting single string for chunk {chunk_key}")
-                    records = split_string_by_multi_markers(
-                        records[0],
-                        [context_base["record_delimiter"], context_base["completion_delimiter"]],
-                    )
-                    logger.info(f"After re-split for chunk {chunk_key}: {len(records)} records")
-                    for i, record in enumerate(records):
-                        logger.info(f"  Re-split record {i}: {record[:200]}...")
-
-                maybe_nodes = defaultdict(list)
-                maybe_edges = defaultdict(list)
-                valid_records = 0
-                total_records = len(records)
-                rejected_records = []
+                record_type = attrs[0].lower()
                 
-                for record_idx, record in enumerate(records):
-                    logger.info(f"Processing record {record_idx} for chunk {chunk_key}")
+                # --- A. 处理实体 ---
+                if "entity" in record_type and len(attrs) >= 4:
+                    valid_entity_count += 1
+                    entity_name = attrs[1].upper()
+                    entity_type = attrs[2].upper()
+                    desc = attrs[3]
                     
-                    # Skip empty records
-                    if not record.strip():
-                        logger.info(f"Skipping empty record {record_idx} for chunk {chunk_key}")
-                        continue
-                    
-                    # Clean the record of any extra whitespace or quotes
-                    original_record = record
-                    record = record.strip().strip('"').strip("'")
-                    logger.info(f"Cleaned record {record_idx} for chunk {chunk_key}: {record}")
-                    
-                    # Try to extract content between parentheses
-                    record_match = re.search(r"\((.*)\)", record)
-                    if record_match is None:
-                        rejected_records.append(("no_parens", record))
-                        logger.warning(f"Record {record_idx} rejected (no parentheses) for chunk {chunk_key}: {record[:100]}")
-                        continue
-                    
-                    record_content = record_match.group(1)
-                    logger.info(f"Extracted content for record {record_idx} chunk {chunk_key}: {record_content}")
-                    
-                    record_attributes = split_string_by_multi_markers(
-                        record_content, [context_base["tuple_delimiter"]]
-                    )
-                    logger.info(f"Split attributes for record {record_idx} chunk {chunk_key}: {record_attributes}")
-                    
-                    # Clean each attribute
-                    record_attributes = [attr.strip().strip('"').strip("'") for attr in record_attributes]
-                    logger.info(f"Cleaned attributes for record {record_idx} chunk {chunk_key}: {record_attributes}")
-                    
-                    # Skip if we don't have enough attributes
-                    if len(record_attributes) < 3:
-                        rejected_records.append(("insufficient_attributes", record_attributes))
-                        logger.warning(f"Record {record_idx} rejected (insufficient attributes: {len(record_attributes)} < 3) for chunk {chunk_key}: {record_attributes}")
-                        continue
-                    
-                    # Try entity extraction first
-                    logger.info(f"Attempting entity extraction for record {record_idx} chunk {chunk_key}")
-                    if_entities = await _handle_single_entity_extraction(
-                        record_attributes, chunk_key
-                    )
-                    if if_entities is not None:
-                        logger.info(f"✓ Successfully extracted entity for record {record_idx} chunk {chunk_key}: {if_entities['entity_name']} ({if_entities['entity_type']})")
-                        maybe_nodes[if_entities["entity_name"]].append(if_entities)
-                        valid_records += 1
-                        continue
-
-                    # Try relationship extraction
-                    logger.info(f"Attempting relationship extraction for record {record_idx} chunk {chunk_key}")
-                    if_relation = await _handle_flexible_relationship_extraction(
-                        record_attributes, chunk_key
-                    )
-                    if if_relation is not None:
-                        logger.info(f"✓ Successfully extracted relationship for record {record_idx} chunk {chunk_key}: {if_relation['src_id']} -> {if_relation['tgt_id']}")
-                        maybe_edges[(if_relation["timestamp"], if_relation["src_id"], if_relation["tgt_id"])].append(
-                            if_relation
+                    # 👈【锁保护】：排队安全写入节点
+                    async with graph_write_lock:
+                        await knwoledge_graph_inst.upsert_node(
+                            entity_name,
+                            node_data={
+                                "entity_type": entity_type,
+                                "description": desc,
+                                "source_id": chunk_id 
+                            }
                         )
-                        valid_records += 1
-                    else:
-                        rejected_records.append(("invalid_format", record_attributes))
-                        logger.warning(f"✗ Record {record_idx} rejected (invalid format) for chunk {chunk_key}: {record_attributes}")
-                
-                # Log extraction statistics
-                if valid_records == 0 and total_records > 0:
-                    logger.warning(f"Chunk {chunk_key}: {total_records} records processed, {valid_records} valid, {len(rejected_records)} rejected")
-                    if len(rejected_records) > 0:
-                        logger.debug(f"Sample rejected records: {rejected_records[:3]}")
-                    logger.debug(f"Raw records for chunk {chunk_key}: {records[:3]}")
-                    logger.debug(f"Final result from LLM: {final_result[:500]}...")
-                
-                # Check if extraction was successful (at least some valid records)
-                if valid_records > 0 or total_records == 0:
-                    logger.info(f"Chunk {chunk_key}: Successfully extracted {valid_records} valid records on attempt {attempt + 1}")
-                    break
-                else:
-                    logger.warning(f"Attempt {attempt + 1}: No valid records extracted from {total_records} records for chunk {chunk_key}")
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(2 ** attempt)
-                        continue
-                    else:
-                        logger.error(f"Failed to extract valid records after {max_retries} attempts for chunk {chunk_key}")
-                        return dict(), dict()
                         
-            except Exception as e:
-                logger.warning(f"Attempt {attempt + 1} failed for chunk {chunk_key}: {e}")
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(2 ** attempt)
-                    continue
+                        collected_entities_for_vdb[entity_name] = {
+                            "content": f"{entity_name} {desc}",
+                            "entity_name": entity_name
+                        }
+                
+                # --- B. 处理关系 ---
+                elif "relationship" in record_type and len(attrs) >= 4:
+                    valid_relation_count += 1
+                    src = attrs[2].upper() if len(attrs) >= 5 else attrs[1].upper()
+                    tgt = attrs[3].upper() if len(attrs) >= 5 else attrs[2].upper()
+                    desc = attrs[4] if len(attrs) >= 5 else attrs[3]
+                    
+                    # 👈【锁保护】：排队安全写入边，确保读取和合并的原子性！
+                    async with graph_write_lock:
+                        for node_name in [src, tgt]:
+                            if not await knwoledge_graph_inst.has_node(node_name):
+                                await knwoledge_graph_inst.upsert_node(node_name, node_data={"entity_type": "UNKNOWN", "source_id": chunk_id})
+                        
+                        new_edge_data = {
+                            "weight": 1.0,
+                            "description": {timestamp_key: desc},
+                            "source_id": {timestamp_key: chunk_id},
+                            "start_sec": start_sec,
+                            "order": 1
+                        }
+                        
+                        # 这部分现在被锁保护，绝对不会发生 A 刚判断完，B 就插队写入的问题了！
+                        if await knwoledge_graph_inst.has_edge(src, tgt):
+                            old_edge = await knwoledge_graph_inst.get_edge(src, tgt)
+                            if old_edge:
+                                old_desc = old_edge.get("description", {})
+                                old_source = old_edge.get("source_id", {})
+                                
+                                if isinstance(old_desc, dict):
+                                    if timestamp_key in old_desc:
+                                        old_desc[timestamp_key] = f"{old_desc[timestamp_key]} AND {desc}"
+                                    else:
+                                        old_desc[timestamp_key] = desc
+                                    new_edge_data["description"] = old_desc
+                                
+                                if isinstance(old_source, dict):
+                                    old_source[timestamp_key] = chunk_id
+                                    new_edge_data["source_id"] = old_source
+                                    
+                                new_edge_data["weight"] = old_edge.get("weight", 0.0) + 1.0
+
+                        await knwoledge_graph_inst.upsert_edge(src, tgt, edge_data=new_edge_data)
+
+                        rel_id = f"{src}_{tgt}_{timestamp_key}"
+                        full_semantic_content = f"{src} {desc} {tgt}"
+                        
+                        if rel_id in collected_relations_for_vdb:
+                            collected_relations_for_vdb[rel_id]["content"] += f". AND {full_semantic_content}"
+                        else:
+                            collected_relations_for_vdb[rel_id] = {
+                                "content": full_semantic_content,
+                                "entity_name": rel_id
+                            }
                 else:
-                    logger.error(f"Failed to process chunk {chunk_key} after {max_retries} attempts: {e}")
-                    return dict(), dict()
-        
-        already_processed += 1
-        already_entities += len(maybe_nodes)
-        already_relations += len(maybe_edges)
-        now_ticks = PROMPTS["process_tickers"][
-            already_processed % len(PROMPTS["process_tickers"])
-            ]
-        total_chunks = len(ordered_chunks)
-        if total_chunks > 0:
-            percentage = min(100, (already_processed * 100) // total_chunks)
-        else:
-            percentage = 100
-        print(
-            f"{now_ticks} Processed {already_processed}({percentage}%) chunks,  {already_entities} entities(duplicated), {already_relations} relations(duplicated)\r",
-            end="",
-            flush=True,
-        )
-        return dict(maybe_nodes), dict(maybe_edges)
+                    logger.warning(f"⚠️ Chunk {chunk_id}: 未知类型或字段不足4个，丢弃此行 -> {attrs}")
 
-    # use_llm_func is wrapped in ascynio.Semaphore, limiting max_async callings
-    results = await asyncio.gather(
-        *[_process_single_content(c) for c in ordered_chunks]
-    )
-    print()  # clear the progress bar
-    logger.info("Entity extraction completed. Processing extracted data...")
-    maybe_nodes = defaultdict(list)
-    maybe_edges = defaultdict(list)
-    for m_nodes, m_edges in results:
-        for k, v in m_nodes.items():
-            maybe_nodes[k].extend(v)
-        for k, v in m_edges.items():
-            # it's undirected graph
-            sorted_k = (k[0],) + tuple(sorted(k[1:]))
-            maybe_edges[sorted_k].extend(v)
+            # ==========================================
+            # 【终极防漏网之鱼检测】
+            # ==========================================
+            if valid_entity_count == 0 and valid_relation_count == 0:
+                logger.error(f"🚨🚨🚨 警报: Chunk {chunk_id} 模型生成了内容，但经过正则过滤后，提取到的实体和关系均为 0！")
+                logger.debug(f"🚨 模型原样输出为:\n{final_result[:500]}...")
 
-    # Separate temporal and non-temporal entities
-    temporal_entities = {}
-    non_temporal_entities = {}
+    # 启动异步并发抽取
+    tasks = [_process_single_chunk(cid, cdata) for cid, cdata in chunks.items()]
+    await asyncio.gather(*tasks)
     
-    for name, data in maybe_nodes.items():
-        if data[0].get('is_temporal', False) or data[0]['entity_type'].lower() in PROMPTS['DEFAULT_TEMPORAL_HIERARCHY']:
-            temporal_entities[name] = data
-        else:
-            non_temporal_entities[name] = data
+    logger.info("✅ EgoLife Entity & Relation Extraction Complete (with Multi-turn Gleaning & Async Lock)!")
     
-    # Get all temporal entity names for hierarchy building
-    maybe_hierarchy_node_names = list(temporal_entities.keys())
-    
-    # Determine which temporal entities should be included in entity relation graph
-    temporal_entities_for_entity_graph = set()
-    
-    for (timestamp, src_id, tgt_id), edge_data in maybe_edges.items():
-        # Check if this edge involves a temporal entity and a non-temporal entity
-        if timestamp in temporal_entities:
-            if src_id in non_temporal_entities or tgt_id in non_temporal_entities:
-                temporal_entities_for_entity_graph.add(timestamp)
-        elif src_id in temporal_entities:
-            if timestamp in non_temporal_entities or tgt_id in non_temporal_entities:
-                temporal_entities_for_entity_graph.add(src_id)
-        elif tgt_id in temporal_entities:
-            if timestamp in non_temporal_entities or src_id in non_temporal_entities:
-                temporal_entities_for_entity_graph.add(tgt_id)
-    
-    # Combine entities for entity relation graph
-    entities_for_entity_graph = {**non_temporal_entities}
-    for temp_entity in temporal_entities_for_entity_graph:
-        if temp_entity in temporal_entities:
-            entities_for_entity_graph[temp_entity] = temporal_entities[temp_entity]
-    
-    logger.info(f"Temporal entities: {len(temporal_entities)} total, {len(temporal_entities_for_entity_graph)} with relationships")
-    logger.info(f"Non-temporal entities: {len(non_temporal_entities)}")
-    logger.info(f"Entities for entity relation graph: {len(entities_for_entity_graph)}")
-    logger.info(f"Found {len(maybe_nodes)} unique entities and {len(maybe_edges)} unique relations")
-    
-    # Convert relationships to explicit temporal quadruples (v₁, v₂, e, τ)
-    # This aligns with the paper's methodology
-    temporal_quadruples = _convert_to_temporal_quadruples(maybe_edges, maybe_nodes)
-    logger.info(f"Extracted {len(temporal_quadruples)} temporal quadruples from relationships")
-    
-    logger.info(f"Starting entity merging and graph upsert for {len(entities_for_entity_graph)} entities (filtered for entity relation graph)...")
-    
-    # Process entities in batches
-    batch_size = 100
-    all_entities_data = []
-    
-    entity_items = list(entities_for_entity_graph.items())
-    total_batches = (len(entity_items) + batch_size - 1) // batch_size
-    
-    for batch_idx in range(total_batches):
-        start_idx = batch_idx * batch_size
-        end_idx = min(start_idx + batch_size, len(entity_items))
-        batch_items = entity_items[start_idx:end_idx]
-        
-        logger.info(f"Processing entity batch {batch_idx + 1}/{total_batches} ({len(batch_items)} entities)")
-        
-        batch_results = await asyncio.gather(
-            *[
-                _merge_nodes_then_upsert(k, v, knwoledge_graph_inst, global_config, )
-                for k, v in batch_items
-            ],
-            return_exceptions=True
-        )
-        
-        for i, result in enumerate(batch_results):
-            if isinstance(result, Exception):
-                logger.error(f"Exception in entity processing batch {batch_idx + 1}, item {i}: {result}")
-                batch_results[i] = None
-        
-        valid_results = [r for r in batch_results if r is not None]
-        all_entities_data.extend(valid_results)
-        
-        logger.info(f"Completed entity batch {batch_idx + 1}/{total_batches} ({len(valid_results)} valid entities)")
-    
-    logger.info(f"Entity merging completed. Starting relation processing for {len(maybe_edges)} relations...")
-
-    # Process relations in batches
-    relation_batch_size = 50
-    all_relations_data = []
-    
-    relation_items = list(maybe_edges.items())
-    total_relation_batches = (len(relation_items) + relation_batch_size - 1) // relation_batch_size
-    
-    for batch_idx in range(total_relation_batches):
-        start_idx = batch_idx * relation_batch_size
-        end_idx = min(start_idx + relation_batch_size, len(relation_items))
-        batch_items = relation_items[start_idx:end_idx]
-        
-        logger.info(f"Processing relation batch {batch_idx + 1}/{total_relation_batches} ({len(batch_items)} relations)")
-        
-        batch_results = await asyncio.gather(
-            *[
-                _merge_temporal_edges_then_upsert(k[0], k[1], k[2], v, knwoledge_graph_inst, global_config)
-                for k, v in batch_items
-            ],
-            return_exceptions=True
-        )
-        
-        for i, result in enumerate(batch_results):
-            if isinstance(result, Exception):
-                logger.error(f"Exception in relation processing batch {batch_idx + 1}, item {i}: {result}")
-                batch_results[i] = None
-        
-        valid_results = [r for r in batch_results if r is not None]
-        all_relations_data.extend(valid_results)
-        
-        logger.info(f"Completed relation batch {batch_idx + 1}/{total_relation_batches} ({len(valid_results)} valid relations)")
-
-    total_relations = len(all_relations_data)
-    none_relations = sum(1 for dp in all_relations_data if dp is None)
-    valid_relations = total_relations - none_relations
-    logger.info(f"Relations processing: {total_relations} total, {valid_relations} valid, {none_relations} None values")
-
-    if not len(all_entities_data):
-        logger.warning("Didn't extract any entities, maybe your LLM is not working")
-        return knwoledge_graph_inst, [], []
-    
-    logger.info("Starting vector database upserts...")
-    if entity_vdb is not None and entity_vdb_new is not None:
+    # 填装 Vector DB
+    if entity_vdb is not None and len(collected_entities_for_vdb) > 0:
         data_for_vdb = {
-            compute_mdhash_id(dp["entity_name"], prefix="ent-"): {
-                "content": dp["entity_name"] + " " + dp.get("description", ""),
-                "entity_name": dp["entity_name"],
-                "description": dp.get("description", ""),
-                "entity_type": dp.get("entity_type", ""),
-            }
-            for dp in all_entities_data
+            compute_mdhash_id(ent_name, prefix="ent-"): vdb_data
+            for ent_name, vdb_data in collected_entities_for_vdb.items()
         }
-        data_for_vdb_new = {
-            compute_mdhash_id(dp["entity_name"], prefix="ent-"): {
-                "content": dp["entity_name"] + " " + dp.get("description", ""),
-                "entity_name": dp["entity_name"],
-                "description": dp.get("description", ""),
-                "entity_type": dp.get("entity_type", ""),
-            }
-            for dp in all_entities_data
-        }
-        
-        logger.info(f"Upserting {len(data_for_vdb)} entities to entity_vdb...")
         await entity_vdb.upsert(data_for_vdb)
-        
-        logger.info(f"Upserting {len(data_for_vdb_new)} new entities to entity_vdb_new...")
-        await entity_vdb_new.upsert(data_for_vdb_new)
-    if relation_vdb is not None:
-        valid_relations_data = [dp for dp in all_relations_data if dp is not None]
-        data_for_vdb_relation = {
-            compute_mdhash_id(dp["src_id"]+'_'+dp["tgt_id"]+'_'+timestamp, prefix="rel-"): {
-                "content": des,
-                "entity_name": dp["src_id"]+'_'+dp["tgt_id"]+'_'+timestamp,
-            }
-            for dp in valid_relations_data for timestamp, des in dp.get('description', {}).items()
-        }
-        await relation_vdb.upsert(data_for_vdb_relation)
 
-    logger.info("Entity extraction and graph building completed successfully!")
-    return knwoledge_graph_inst, maybe_hierarchy_node_names, temporal_quadruples
+    if relation_vdb is not None and len(collected_relations_for_vdb) > 0:
+        data_for_rel_vdb = {
+            compute_mdhash_id(rel_id, prefix="rel-"): vdb_data
+            for rel_id, vdb_data in collected_relations_for_vdb.items()
+        }
+        await relation_vdb.upsert(data_for_rel_vdb)
+
+    return knwoledge_graph_inst, [], []
 
 
 # Helper function: find timestamp in hierarchy
@@ -1573,288 +2092,295 @@ def _community_report_json_to_str(parsed_output: dict) -> str:
 
 
 # Main function: building_temporal_hierarchy
-async def building_temporal_hierarchy(
-        timestamps: List[str],
-        temporal_hierarchy_graph_inst: BaseGraphStorage,
-        knowledge_graph_inst: BaseGraphStorage
-) -> Union[BaseGraphStorage, None]:
-    async def _initialize_parent_timestamp_node(node,
-                                                hierarchy: List[str]):
-        nonlocal temporal_hierarchy_graph_inst
-        node_index = hierarchy.index(node['entity_type'].lower()) if node['entity_type'].lower() in hierarchy else -1
-        new_parent_nodes = []
-        if node_index >= 0:
-            parent_hierarchies = hierarchy[:node_index]
-            for hierarchy in parent_hierarchies:
-                entity_name = get_parent_timestamp_name(node['entity_name'], hierarchy)
-                entity_type = enhanced_infer_timestamp_level(entity_name)
+# async def building_temporal_hierarchy(
+#         timestamps: List[str],
+#         temporal_hierarchy_graph_inst: BaseGraphStorage,
+#         knowledge_graph_inst: BaseGraphStorage
+# ) -> Union[BaseGraphStorage, None]:
+#     # # 🟢 [新增] 强制扩展层级列表
+#     # # 必须把我们在 YAML 里定义的 timestamp 加进去
+#     # hierarchy_list = PROMPTS['DEFAULT_TEMPORAL_HIERARCHY']
+#     # if 'timestamp' not in hierarchy_list:
+#     #     hierarchy_list = hierarchy_list + ['timestamp']
 
-                entity_name = clean_str(entity_name.upper())
-                entity_type = clean_str(entity_type.upper())
-                already_node = await temporal_hierarchy_graph_inst.get_node(entity_name)
-                if already_node is None:
-                    new_parent_nodes.append(dict(
-                        entity_name=f'"{entity_name}"',
-                        entity_type=entity_type,
-                        instantiation=False,
-                    ))
-                else:
-                    new_parent_nodes.append(dict(
-                        entity_name=f'"{entity_name}"',
-                        entity_type=already_node['entity_type'],
-                        instantiation=already_node['instantiation'],
-                    ))
+#     async def _initialize_parent_timestamp_node(node,
+#                                                 hierarchy: List[str]):
+#         nonlocal temporal_hierarchy_graph_inst
+#         node_index = hierarchy.index(node['entity_type'].lower()) if node['entity_type'].lower() in hierarchy else -1
+#         new_parent_nodes = []
+#         if node_index >= 0:
+#             parent_hierarchies = hierarchy[:node_index]
+#             for hierarchy in parent_hierarchies:
+#                 entity_name = get_parent_timestamp_name(node['entity_name'], hierarchy)
+#                 entity_type = enhanced_infer_timestamp_level(entity_name)
 
-        return new_parent_nodes
+#                 entity_name = clean_str(entity_name.upper())
+#                 entity_type = clean_str(entity_type.upper())
+#                 already_node = await temporal_hierarchy_graph_inst.get_node(entity_name)
+#                 if already_node is None:
+#                     new_parent_nodes.append(dict(
+#                         entity_name=f'"{entity_name}"',
+#                         entity_type=entity_type,
+#                         instantiation=False,
+#                     ))
+#                 else:
+#                     new_parent_nodes.append(dict(
+#                         entity_name=f'"{entity_name}"',
+#                         entity_type=already_node['entity_type'],
+#                         instantiation=already_node['instantiation'],
+#                     ))
 
-    for timestamp in timestamps:
-        # Check if temporal entity exists in entity relation graph
-        already_timestamp_node = await knowledge_graph_inst.get_node(timestamp)
-        if already_timestamp_node:
-            # Temporal entity exists in entity relation graph (has relationships)
-            normalized_forms = already_timestamp_node.get('normalized_forms', [])
-            if normalized_forms:
-                logger.info(f"Temporal entity {timestamp} has normalized forms: {normalized_forms}")
-                normalized_entity_name = normalized_forms[0]
-                node = dict(
-                    entity_name=f'"{normalized_entity_name}"',
-                    entity_type=already_timestamp_node['entity_type'],
-                    instantiation=True,
-                )
-            else:
-                try:
-                    normalizer = get_temporal_normalizer()
-                    result = normalizer.normalize_temporal_expression(timestamp)
-                    if result.normalized_forms:
-                        logger.info(f"Temporal entity {timestamp} normalized to: {result.normalized_forms}")
-                        normalized_entity_name = result.normalized_forms[0]
-                        node = dict(
-                            entity_name=f'"{normalized_entity_name}"',
-                            entity_type=already_timestamp_node['entity_type'],
-                            instantiation=True,
-                        )
-                    else:
-                        node = dict(
-                            entity_name=f'"{timestamp}"',
-                            entity_type=already_timestamp_node['entity_type'],
-                            instantiation=True,
-                        )
-                except Exception as e:
-                    logger.warning(f"Failed to normalize {timestamp}: {e}")
-                    node = dict(
-                        entity_name=f'"{timestamp}"',
-                        entity_type=already_timestamp_node['entity_type'],
-                        instantiation=True,
-                    )
-        else:
-            # Temporal entity doesn't exist in entity relation graph
-            try:
-                normalizer = get_temporal_normalizer()
-                result = normalizer.normalize_temporal_expression(timestamp)
-                if result and result.normalized_forms:
-                    normalized_entity_name = result.normalized_forms[0]
-                    entity_type = result.granularity.value
-                    node = dict(
-                        entity_name=f'"{normalized_entity_name}"',
-                        entity_type=entity_type.upper(),
-                        instantiation=False,
-                    )
-                    normalized_forms = result.normalized_forms
-                    logger.info(f"Created temporal entity {timestamp} -> {normalized_entity_name} in hierarchy (no relationships in entity graph)")
-                else:
-                    entity_type = enhanced_infer_timestamp_level(timestamp)
-                    node = dict(
-                        entity_name=f'"{timestamp}"',
-                        entity_type=entity_type.upper(),
-                        instantiation=False,
-                    )
-                    normalized_forms = []
-                    logger.info(f"Created temporal entity {timestamp} in hierarchy using fallback (no relationships in entity graph)")
-            except Exception as e:
-                logger.warning(f"Failed to normalize temporal entity {timestamp}: {e}")
-                try:
-                    entity_type = enhanced_infer_timestamp_level(timestamp)
-                    node = dict(
-                        entity_name=f'"{timestamp}"',
-                        entity_type=entity_type.upper(),
-                        instantiation=False,
-                    )
-                    normalized_forms = []
-                    logger.info(f"Created temporal entity {timestamp} in hierarchy using basic fallback")
-                except Exception as fallback_e:
-                    logger.warning(f"Failed to infer entity type for {timestamp}: {fallback_e}")
-                    continue
+#         return new_parent_nodes
+
+#     for timestamp in timestamps:
+#         # Check if temporal entity exists in entity relation graph
+#         already_timestamp_node = await knowledge_graph_inst.get_node(timestamp)
+#         if already_timestamp_node:
+#             # Temporal entity exists in entity relation graph (has relationships)
+#             normalized_forms = already_timestamp_node.get('normalized_forms', [])
+#             if normalized_forms:
+#                 logger.info(f"Temporal entity {timestamp} has normalized forms: {normalized_forms}")
+#                 normalized_entity_name = normalized_forms[0]
+#                 node = dict(
+#                     entity_name=f'"{normalized_entity_name}"',
+#                     entity_type=already_timestamp_node['entity_type'],
+#                     instantiation=True,
+#                 )
+#             else:
+#                 try:
+#                     normalizer = get_temporal_normalizer()
+#                     result = normalizer.normalize_temporal_expression(timestamp)
+#                     if result.normalized_forms:
+#                         logger.info(f"Temporal entity {timestamp} normalized to: {result.normalized_forms}")
+#                         normalized_entity_name = result.normalized_forms[0]
+#                         node = dict(
+#                             entity_name=f'"{normalized_entity_name}"',
+#                             entity_type=already_timestamp_node['entity_type'],
+#                             instantiation=True,
+#                         )
+#                     else:
+#                         node = dict(
+#                             entity_name=f'"{timestamp}"',
+#                             entity_type=already_timestamp_node['entity_type'],
+#                             instantiation=True,
+#                         )
+#                 except Exception as e:
+#                     logger.warning(f"Failed to normalize {timestamp}: {e}")
+#                     node = dict(
+#                         entity_name=f'"{timestamp}"',
+#                         entity_type=already_timestamp_node['entity_type'],
+#                         instantiation=True,
+#                     )
+#         else:
+#             # Temporal entity doesn't exist in entity relation graph
+#             try:
+#                 normalizer = get_temporal_normalizer()
+#                 result = normalizer.normalize_temporal_expression(timestamp)
+#                 if result and result.normalized_forms:
+#                     normalized_entity_name = result.normalized_forms[0]
+#                     entity_type = result.granularity.value
+#                     node = dict(
+#                         entity_name=f'"{normalized_entity_name}"',
+#                         entity_type=entity_type.upper(),
+#                         instantiation=False,
+#                     )
+#                     normalized_forms = result.normalized_forms
+#                     logger.info(f"Created temporal entity {timestamp} -> {normalized_entity_name} in hierarchy (no relationships in entity graph)")
+#                 else:
+#                     entity_type = enhanced_infer_timestamp_level(timestamp)
+#                     node = dict(
+#                         entity_name=f'"{timestamp}"',
+#                         entity_type=entity_type.upper(),
+#                         instantiation=False,
+#                     )
+#                     normalized_forms = []
+#                     logger.info(f"Created temporal entity {timestamp} in hierarchy using fallback (no relationships in entity graph)")
+#             except Exception as e:
+#                 logger.warning(f"Failed to normalize temporal entity {timestamp}: {e}")
+#                 try:
+#                     entity_type = enhanced_infer_timestamp_level(timestamp)
+#                     node = dict(
+#                         entity_name=f'"{timestamp}"',
+#                         entity_type=entity_type.upper(),
+#                         instantiation=False,
+#                     )
+#                     normalized_forms = []
+#                     logger.info(f"Created temporal entity {timestamp} in hierarchy using basic fallback")
+#                 except Exception as fallback_e:
+#                     logger.warning(f"Failed to infer entity type for {timestamp}: {fallback_e}")
+#                     continue
         
-        # Create nodes for the main entity and its additional normalized forms
-        all_nodes_to_create = [node]
+#         # Create nodes for the main entity and its additional normalized forms
+#         all_nodes_to_create = [node]
         
-        # Add additional normalized forms
-        if len(normalized_forms) > 1:
-            for normalized_form in normalized_forms[1:]:
-                try:
-                    normalizer = get_temporal_normalizer()
-                    result = normalizer.normalize_temporal_expression(normalized_form)
-                    if result.normalized_forms:
-                        normalized_entity_type = result.granularity.value
-                        final_normalized_form = result.normalized_forms[0]
-                        normalized_node = dict(
-                            entity_name=f'"{final_normalized_form}"',
-                            entity_type=normalized_entity_type.upper(),
-                            instantiation=False,
-                        )
-                        all_nodes_to_create.append(normalized_node)
-                        logger.info(f"Added additional normalized form {normalized_form} -> {final_normalized_form} to temporal hierarchy")
-                    else:
-                        normalized_entity_type = enhanced_infer_timestamp_level(normalized_form)
-                        normalized_node = dict(
-                            entity_name=f'"{normalized_form}"',
-                            entity_type=normalized_entity_type.upper(),
-                            instantiation=False,
-                        )
-                        all_nodes_to_create.append(normalized_node)
-                        logger.info(f"Added additional normalized form {normalized_form} to temporal hierarchy using fallback")
-                except Exception as e:
-                    logger.warning(f"Failed to create additional normalized form {normalized_form}: {e}")
-                    try:
-                        fallback_normalized = enhanced_normalize_timestamp(normalized_form)
-                        fallback_entity_type = enhanced_infer_timestamp_level(fallback_normalized)
-                        fallback_node = dict(
-                            entity_name=f'"{fallback_normalized}"',
-                            entity_type=fallback_entity_type.upper(),
-                            instantiation=False,
-                        )
-                        all_nodes_to_create.append(fallback_node)
-                        logger.info(f"Added fallback normalized form {fallback_normalized} to temporal hierarchy")
-                    except Exception as fallback_e:
-                        logger.warning(f"Failed to create fallback normalized form {normalized_form}: {fallback_e}")
-                        continue
+#         # Add additional normalized forms
+#         if len(normalized_forms) > 1:
+#             for normalized_form in normalized_forms[1:]:
+#                 try:
+#                     normalizer = get_temporal_normalizer()
+#                     result = normalizer.normalize_temporal_expression(normalized_form)
+#                     if result.normalized_forms:
+#                         normalized_entity_type = result.granularity.value
+#                         final_normalized_form = result.normalized_forms[0]
+#                         normalized_node = dict(
+#                             entity_name=f'"{final_normalized_form}"',
+#                             entity_type=normalized_entity_type.upper(),
+#                             instantiation=False,
+#                         )
+#                         all_nodes_to_create.append(normalized_node)
+#                         logger.info(f"Added additional normalized form {normalized_form} -> {final_normalized_form} to temporal hierarchy")
+#                     else:
+#                         normalized_entity_type = enhanced_infer_timestamp_level(normalized_form)
+#                         normalized_node = dict(
+#                             entity_name=f'"{normalized_form}"',
+#                             entity_type=normalized_entity_type.upper(),
+#                             instantiation=False,
+#                         )
+#                         all_nodes_to_create.append(normalized_node)
+#                         logger.info(f"Added additional normalized form {normalized_form} to temporal hierarchy using fallback")
+#                 except Exception as e:
+#                     logger.warning(f"Failed to create additional normalized form {normalized_form}: {e}")
+#                     try:
+#                         fallback_normalized = enhanced_normalize_timestamp(normalized_form)
+#                         fallback_entity_type = enhanced_infer_timestamp_level(fallback_normalized)
+#                         fallback_node = dict(
+#                             entity_name=f'"{fallback_normalized}"',
+#                             entity_type=fallback_entity_type.upper(),
+#                             instantiation=False,
+#                         )
+#                         all_nodes_to_create.append(fallback_node)
+#                         logger.info(f"Added fallback normalized form {fallback_normalized} to temporal hierarchy")
+#                     except Exception as fallback_e:
+#                         logger.warning(f"Failed to create fallback normalized form {normalized_form}: {fallback_e}")
+#                         continue
         
-        # Process each node (main entity + normalized forms)
-        for current_node in all_nodes_to_create:
-            new_parent_nodes = await _initialize_parent_timestamp_node(current_node, PROMPTS['DEFAULT_TEMPORAL_HIERARCHY'])
+#         # Process each node (main entity + normalized forms)
+#         for current_node in all_nodes_to_create:
+#             new_parent_nodes = await _initialize_parent_timestamp_node(current_node, PROMPTS['DEFAULT_TEMPORAL_HIERARCHY'])
+#             # new_parent_nodes = await _initialize_parent_timestamp_node(current_node, hierarchy_list)
             
-            nodes = new_parent_nodes + [current_node]
-            edges = [(p_n, n) for p_n, n in zip(nodes[:-1], nodes[1:])]
+#             nodes = new_parent_nodes + [current_node]
+#             edges = [(p_n, n) for p_n, n in zip(nodes[:-1], nodes[1:])]
 
-            for n in nodes:
-                node_data = dict(entity_type=n['entity_type'],
-                               instantiation=n['instantiation'])
+#             for n in nodes:
+#                 node_data = dict(entity_type=n['entity_type'],
+#                                instantiation=n['instantiation'])
                 
-                if n['instantiation']:
-                    entity_name = n['entity_name']
-                    entity_node = await knowledge_graph_inst.get_node(entity_name)
+#                 if n['instantiation']:
+#                     entity_name = n['entity_name']
+#                     entity_node = await knowledge_graph_inst.get_node(entity_name)
                     
-                    if not entity_node and entity_name.startswith('"') and entity_name.endswith('"'):
-                        unquoted_name = entity_name[1:-1]
-                        entity_node = await knowledge_graph_inst.get_node(unquoted_name)
-                        if entity_node:
-                            logger.info(f"Found entity {unquoted_name} in entity relation graph for quoted node {entity_name}")
+#                     if not entity_node and entity_name.startswith('"') and entity_name.endswith('"'):
+#                         unquoted_name = entity_name[1:-1]
+#                         entity_node = await knowledge_graph_inst.get_node(unquoted_name)
+#                         if entity_node:
+#                             logger.info(f"Found entity {unquoted_name} in entity relation graph for quoted node {entity_name}")
                     
-                    if entity_node and 'source_id' in entity_node:
-                        node_data['source_id'] = entity_node['source_id']
-                    else:
-                        node_data['source_id'] = ""
-                        logger.warning(f"Node {n['entity_name']} marked as instantiation=True but not found in entity relation graph")
-                else:
-                    node_data['source_id'] = ""
+#                     if entity_node and 'source_id' in entity_node:
+#                         node_data['source_id'] = entity_node['source_id']
+#                     else:
+#                         node_data['source_id'] = ""
+#                         logger.warning(f"Node {n['entity_name']} marked as instantiation=True but not found in entity relation graph")
+#                 else:
+#                     node_data['source_id'] = ""
                 
-                await temporal_hierarchy_graph_inst.upsert_node(
-                    n['entity_name'],
-                    node_data=node_data
-                )
+#                 await temporal_hierarchy_graph_inst.upsert_node(
+#                     n['entity_name'],
+#                     node_data=node_data
+#                 )
 
-            for e in edges:
-                await temporal_hierarchy_graph_inst.upsert_edge(
-                    e[0]['entity_name'],
-                    e[1]['entity_name'],
-                    edge_data=dict(description=f"{e[0]['entity_type']}->{e[1]['entity_type']}")
-                )
+#             for e in edges:
+#                 await temporal_hierarchy_graph_inst.upsert_edge(
+#                     e[0]['entity_name'],
+#                     e[1]['entity_name'],
+#                     edge_data=dict(description=f"{e[0]['entity_type']}->{e[1]['entity_type']}")
+#                 )
 
-    return temporal_hierarchy_graph_inst
+#     return temporal_hierarchy_graph_inst
 
 
 # Main function: generate_community_report
-async def generate_community_report(
-        community_report_kv: BaseKVStorage[CommunitySchema],
-        knwoledge_graph_inst: BaseGraphStorage,
-        global_config: dict,
-):
-    llm_extra_kwargs = global_config["special_community_report_llm_kwargs"]
-    use_llm_func: callable = global_config["best_model_func"]
-    use_string_json_convert_func: callable = global_config[
-        "convert_response_to_json_func"
-    ]
+# async def generate_community_report(
+#         community_report_kv: BaseKVStorage[CommunitySchema],
+#         knwoledge_graph_inst: BaseGraphStorage,
+#         global_config: dict,
+# ):
+#     llm_extra_kwargs = global_config["special_community_report_llm_kwargs"]
+#     use_llm_func: callable = global_config["best_model_func"]
+#     use_string_json_convert_func: callable = global_config[
+#         "convert_response_to_json_func"
+#     ]
 
-    community_report_prompt = PROMPTS["temporal_community_report"]
+#     community_report_prompt = PROMPTS["temporal_community_report"]
 
-    communities_schema = await knwoledge_graph_inst.community_schema()
-    community_keys, community_values = list(communities_schema.keys()), list(
-        communities_schema.values()
-    )
-    already_processed = 0
+#     communities_schema = await knwoledge_graph_inst.community_schema()
+#     community_keys, community_values = list(communities_schema.keys()), list(
+#         communities_schema.values()
+#     )
+#     already_processed = 0
 
-    async def _form_single_community_report(
-            community: SingleCommunitySchema, already_reports: dict[str, CommunitySchema]
-    ):
-        nonlocal already_processed
-        describe = await _pack_single_community_describe(
-            knwoledge_graph_inst,
-            community,
-            max_token_size=global_config["best_model_max_token_size"],
-            already_reports=already_reports,
-            global_config=global_config,
-        )
-        logger.info(f"[DEBUG - _form_single_community_report] describe: {describe}")
-        prompt = community_report_prompt.format(input_text=describe)
+#     async def _form_single_community_report(
+#             community: SingleCommunitySchema, already_reports: dict[str, CommunitySchema]
+#     ):
+#         nonlocal already_processed
+#         describe = await _pack_single_community_describe(
+#             knwoledge_graph_inst,
+#             community,
+#             max_token_size=global_config["best_model_max_token_size"],
+#             already_reports=already_reports,
+#             global_config=global_config,
+#         )
+#         logger.info(f"[DEBUG - _form_single_community_report] describe: {describe}")
+#         prompt = community_report_prompt.format(input_text=describe)
         
-        response = await use_llm_func(prompt, **llm_extra_kwargs)
-        logger.info(f"[DEBUG - _form_single_community_report] response: {response}")
-        response = response[0]
-        data = use_string_json_convert_func(response)
-        already_processed += 1
-        now_ticks = PROMPTS["process_tickers"][
-            already_processed % len(PROMPTS["process_tickers"])
-            ]
-        print(
-            f"{now_ticks} Processed {already_processed} communities\r",
-            end="",
-            flush=True,
-        )
-        return data
+#         response = await use_llm_func(prompt, **llm_extra_kwargs)
+#         logger.info(f"[DEBUG - _form_single_community_report] response: {response}")
+#         response = response[0]
+#         data = use_string_json_convert_func(response)
+#         already_processed += 1
+#         now_ticks = PROMPTS["process_tickers"][
+#             already_processed % len(PROMPTS["process_tickers"])
+#             ]
+#         print(
+#             f"{now_ticks} Processed {already_processed} communities\r",
+#             end="",
+#             flush=True,
+#         )
+#         return data
 
-    levels = sorted(set([c["level"] for c in community_values]), reverse=True)
-    logger.info(f"Generating by levels: {levels}")
-    community_datas = {}
-    for level in levels:
-        this_level_community_keys, this_level_community_values = zip(
-            *[
-                (k, v)
-                for k, v in zip(community_keys, community_values)
-                if v["level"] == level
-            ]
-        )
-        this_level_communities_reports = await asyncio.gather(
-            *[
-                _form_single_community_report(c, community_datas)
-                for c in this_level_community_values
-            ]
-        )
-        community_datas.update(
-            {
-                k: {
-                    "report_string": _community_report_json_to_str(r),
-                    "report_json": r,
-                    **v,
-                }
-                for k, r, v in zip(
-                this_level_community_keys,
-                this_level_communities_reports,
-                this_level_community_values,
-            )
-            }
-        )
+#     levels = sorted(set([c["level"] for c in community_values]), reverse=True)
+#     logger.info(f"Generating by levels: {levels}")
+#     community_datas = {}
+#     for level in levels:
+#         this_level_community_keys, this_level_community_values = zip(
+#             *[
+#                 (k, v)
+#                 for k, v in zip(community_keys, community_values)
+#                 if v["level"] == level
+#             ]
+#         )
+#         this_level_communities_reports = await asyncio.gather(
+#             *[
+#                 _form_single_community_report(c, community_datas)
+#                 for c in this_level_community_values
+#             ]
+#         )
+#         community_datas.update(
+#             {
+#                 k: {
+#                     "report_string": _community_report_json_to_str(r),
+#                     "report_json": r,
+#                     **v,
+#                 }
+#                 for k, r, v in zip(
+#                 this_level_community_keys,
+#                 this_level_communities_reports,
+#                 this_level_community_values,
+#             )
+#             }
+#         )
     
-    await community_report_kv.upsert(community_datas)
+#     await community_report_kv.upsert(community_datas)
 
 
 # Main function: generate_temporal_report
@@ -1995,6 +2521,48 @@ async def generate_temporal_report(
         )
     print()  # clear the progress bar
     await community_report_kv.upsert(community_datas)
+
+# --- 骗过 import 的空壳函数（因为我们只建 Local 图谱，不需要它们） ---
+async def building_temporal_hierarchy(*args, **kwargs):
+    return None
+
+async def generate_temporal_report(*args, **kwargs):
+    pass
+
+async def generate_community_report(*args, **kwargs):
+    pass
+
+        # cleaned_datas = {}
+    # for k, v in community_datas.items():
+    #     # 1. 清洗 Key (去掉多余的引号)
+    #     clean_k = k.strip('"').strip("'")
+        
+    #     # 2. 强制根据下划线数量重算 Level
+    #     # 逻辑：EgoLife 格式 (DAY6_H15_M00_S30)
+    #     # S30 -> 4段 -> level 3
+    #     # M00 -> 3段 -> level 2
+    #     # H15 -> 2段 -> level 1
+    #     # DAY6 -> 1段 -> level 0
+    #     parts = clean_k.split('_')
+    #     p_len = len(parts)
+        
+    #     if p_len >= 4:   real_level = 2
+    #     elif p_len == 3: real_level = 1
+    #     elif p_len == 2: real_level = 0
+    #     else:            real_level = 0
+        
+    #     # 3. 覆盖错误值
+    #     v["level"] = real_level
+    #     v["title"] = clean_k  # 顺便把 title 也修了
+        
+    #     # 4. 修复子社区列表里的引号
+    #     if "sub_communities" in v:
+    #         v["sub_communities"] = [s.strip('"').strip("'") for s in v["sub_communities"]]
+            
+    #     cleaned_datas[clean_k] = v
+        
+    # # 保存清洗后的数据
+    # await community_report_kv.upsert(cleaned_datas)
 
 
 # Export aliases for backward compatibility

@@ -208,6 +208,16 @@ def _normalize_timestamp(s: str) -> str:
 
 
 def infer_timestamp_level(s: str) -> str:
+
+    s_upper = s.upper().strip('"').strip("'")
+    if "DAY" in s_upper:
+        parts = s_upper.split('_')
+        length = len(parts)
+        # if length == 1: return "day"       # DAY6
+        if length == 2: return "hour"      # DAY6_H15
+        if length == 3: return "minute"    # DAY6_H15_M00
+        if length >= 4: return "timestamp" # DAY6_H15_M00_S30
+
     """Infer timestamp level from string."""
     try:
         from ..temporal.normalization import get_temporal_normalizer
@@ -273,6 +283,20 @@ def convert_timestamp_to_datetime(s):
 
 
 def get_parent_timestamp_name(input: str, timestamp_type: str) -> str:
+# 🟢 [新增] 处理 EgoLife 父子关系
+    if "DAY" in input:
+        clean_input = input.strip('"').strip("'")
+        parts = clean_input.split('_')
+        
+        # 根据请求的父级类型，决定截取几段
+        # if timestamp_type == "day":
+        #     return parts[0] # 返回 DAY6
+        if timestamp_type == "hour":
+            if len(parts) >= 2: return "_".join(parts[:2]) # 返回 DAY6_H15
+        elif timestamp_type == "minute":
+            if len(parts) >= 3: return "_".join(parts[:3]) # 返回 DAY6_H15_M00
+            
+        return clean_input
     """Convert input timestamp to a higher-level timestamp string based on target type."""
     try:
         from ..temporal.operations import enhanced_infer_timestamp_level, enhanced_normalize_timestamp
@@ -388,15 +412,16 @@ def complete_timestamp_range_by_level(start_ts, end_ts, level):
     return result
 
 
-def sort_timestamp_by_datetime(date_list, reverse=False):
-    """Sort timestamps by datetime."""
-    try:
-        from ..temporal.operations import enhanced_normalize_timestamp
-        normalized_list = [enhanced_normalize_timestamp(ts) for ts in date_list]
-    except Exception:
-        normalized_list = [_normalize_timestamp(ts) for ts in date_list]
+def sort_timestamp_by_datetime(timestamps: list, reverse: bool = True) -> list:
+    """
+    WorldMM 专用：直接按字符串字典序排序。
+    因为格式固定 (DAY1, DAY2... H09, H10...)，字符串排序等同于时间排序。
+    """
+    # 过滤掉 None 或 非字符串
+    valid_timestamps = [t for t in timestamps if isinstance(t, str)]
     
-    return sorted(normalized_list, key=convert_timestamp_to_datetime, reverse=reverse)
+    # 直接排序
+    return sorted(valid_timestamps, reverse=reverse)
 
 
 __all__ = [

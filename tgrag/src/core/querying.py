@@ -1042,327 +1042,369 @@ async def _find_most_related_temporal_community_from_entities(
 
 
 # Helper function: retrieve timestamp
+# async def _retrieve_timestamp(
+#         query,
+#         temporal_hierarchy: dict[str, SingleTemporalSchema],
+#         global_config: dict, ):
+#     use_llm_func: callable = global_config["best_model_func"]
+#     retrieval_timestamp_prompt = PROMPTS['extract_timestamp_in_query']
+#     context_base = dict(
+#         tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+#         record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+#         completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"],
+#         timestamp_format=json.dumps(PROMPTS["DEFAULT_TIMESTAMP_FORMAT"]),
+#         timestamp_types=",".join(PROMPTS["DEFAULT_TEMPORAL_HIERARCHY"])
+#     )
+    
+#     try:
+#         final_result = await use_llm_func(retrieval_timestamp_prompt.format(input_text=query, **context_base))
+#     except Exception as e:
+#         logger.info(f"An error occurred in timestamp extraction: {e}")
+#         final_result = ""
+    
+#     # Handle None result from LLM function
+#     if final_result is None:
+#         logger.warning("LLM function returned None for timestamp extraction, using empty string")
+#         final_result = ""
+    
+#     # Handle different return types from LLM function
+#     if isinstance(final_result, tuple):
+#         final_result = final_result[0] if len(final_result) > 0 else ""
+#     elif isinstance(final_result, list):
+#         final_result = final_result[0].get("text", "") if len(final_result) > 0 and isinstance(final_result[0], dict) else ""
+
+#     # Ensure final_result is a string
+#     if not isinstance(final_result, str):
+#         logger.warning(f"Unexpected final_result type: {type(final_result)}, converting to string")
+#         final_result = str(final_result) if final_result is not None else ""
+
+#     # If we still don't have a valid string, return empty results
+#     if not final_result.strip():
+#         logger.warning("No valid timestamp extraction result, returning empty results")
+#         return [], [], None
+
+#     records = split_string_by_multi_markers(
+#         final_result,
+#         [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]],
+#     )
+
+#     timestamp_candidates, temporal_granularity = [], None
+    
+#     # Enhanced timestamp processing with centralized temporal normalizer
+#     normalizer = get_temporal_normalizer()
+    
+#     for record in records:
+#         record = re.search(r"\((.*)\)", record)
+#         if record is None:
+#             continue
+#         record = record.group(1)
+#         record_attributes = split_string_by_multi_markers(
+#             record, [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]
+#         )
+        
+#         if_timestamp = await _handle_single_timestamp_extraction(
+#             record_attributes,
+#         )
+#         if if_timestamp is not None:
+#             # Enhanced normalization for timestamp values
+#             if normalizer:
+#                 if isinstance(if_timestamp.get('timestamp'), str):
+#                     timestamp_value = if_timestamp['timestamp'].strip('"')
+#                     # Try to normalize the timestamp using the enhanced normalizer
+#                     normalized_result = normalizer.normalize_temporal_expression(timestamp_value)
+#                     if normalized_result.normalized_forms:
+#                         # Use the first normalized form (most confident) without quotes to match temporal hierarchy keys
+#                         if_timestamp['timestamp'] = normalized_result.normalized_forms[0]
+#                         if_timestamp['normalized_confidence'] = normalized_result.confidence
+#                         if_timestamp['normalized_forms'] = normalized_result.normalized_forms  # Store all forms for potential use
+#                         logger.info(f"Enhanced normalized timestamp: {timestamp_value} -> {normalized_result.normalized_forms[0]} (confidence: {normalized_result.confidence}, type: {normalized_result.normalization_type})")
+#                 elif isinstance(if_timestamp.get('timestamp'), list):
+#                     # Handle list of timestamps (for 'between' logic)
+#                     normalized_timestamps = []
+#                     for ts in if_timestamp['timestamp']:
+#                         ts_clean = ts.strip('"')
+#                         normalized_result = normalizer.normalize_temporal_expression(ts_clean)
+#                         if normalized_result.normalized_forms:
+#                             # Use the first normalized form without quotes to match temporal hierarchy keys
+#                             normalized_timestamps.append(normalized_result.normalized_forms[0])
+#                             logger.info(f"Enhanced normalized timestamp: {ts_clean} -> {normalized_result.normalized_forms[0]} (confidence: {normalized_result.confidence}, type: {normalized_result.normalization_type})")
+#                         else:
+#                             normalized_timestamps.append(ts)
+#                     if_timestamp['timestamp'] = normalized_timestamps
+            
+#             timestamp_candidates.append(if_timestamp)
+    
+#     # search real timestamps in graph
+#     type2num = PROMPTS["DEFAULT_TEMPORAL_HIERARCHY_LEVEL"]
+#     timestamps = []
+#     sub_timestamps = []
+    
+#     for ts in timestamp_candidates:
+#         if ts is None:
+#             logger.warning("Skipping None timestamp candidate")
+#             continue
+#         try:
+#             if ts.get('temporal_logic') == 'before':
+#                 temporal_granularity = ts.get('entity_type')
+#                 if not temporal_granularity:
+#                     logger.warning("Missing entity_type in timestamp candidate")
+#                     continue
+#                 sibling_nodes = [key for key, value in temporal_hierarchy.items() if
+#                                  value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
+#                 sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
+#                 timestamp_value = ts.get('timestamp')
+#                 if not timestamp_value:
+#                     logger.warning("Missing timestamp in timestamp candidate")
+#                     continue
+#                 timestamps = [s_n for s_n in sibling_nodes_sorted if
+#                               convert_timestamp_to_datetime(s_n) < convert_timestamp_to_datetime(timestamp_value)]
+#                 for timestamp in timestamps:
+#                     found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
+#                     if found:
+#                         sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
+#                     else:
+#                         logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
+                        
+#             elif ts.get('temporal_logic') == 'after':
+#                 temporal_granularity = ts.get('entity_type')
+#                 if not temporal_granularity:
+#                     logger.warning("Missing entity_type in timestamp candidate")
+#                     continue
+#                 sibling_nodes = [key for key, value in temporal_hierarchy.items() if
+#                                  value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
+#                 sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
+
+#                 timestamp_value = ts.get('timestamp')
+#                 if not timestamp_value:
+#                     logger.warning("Missing timestamp in timestamp candidate")
+#                     continue
+#                 timestamps = [s_n for s_n in sibling_nodes_sorted if
+#                               convert_timestamp_to_datetime(s_n) > convert_timestamp_to_datetime(timestamp_value)]
+#                 for timestamp in timestamps:
+#                     found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
+#                     if found:
+#                         sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
+#                     else:
+#                         logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
+                        
+#             elif ts.get('temporal_logic') == 'at':
+#                 temporal_granularity = ts.get('entity_type')
+#                 if not temporal_granularity:
+#                     logger.warning("Missing entity_type in timestamp candidate")
+#                     continue
+#                 timestamp_value = ts.get('timestamp')
+#                 if not timestamp_value:
+#                     logger.warning("Missing timestamp in timestamp candidate")
+#                     continue
+#                 found, matched_key = _find_timestamp_in_hierarchy(timestamp_value, temporal_hierarchy)
+#                 if found:
+#                     sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
+#                     timestamps.append(matched_key)
+#                 else:
+#                     logger.warning(f"Timestamp {timestamp_value} not found in temporal hierarchy")
+                    
+#             elif ts.get('temporal_logic') == 'between':
+#                 temporal_granularity = ts.get('entity_type')
+#                 if not temporal_granularity:
+#                     logger.warning("Missing entity_type in timestamp candidate")
+#                     continue
+#                 timestamp_value = ts.get('timestamp')
+#                 if not timestamp_value or not isinstance(timestamp_value, list) or len(timestamp_value) < 2:
+#                     logger.warning("Missing or invalid timestamp list in timestamp candidate")
+#                     continue
+#                 sibling_nodes = [key for key, value in temporal_hierarchy.items() if
+#                                  value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
+#                 sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
+#                 timestamps = [s_n for s_n in sibling_nodes_sorted if
+#                               convert_timestamp_to_datetime(timestamp_value[0]) <= convert_timestamp_to_datetime(
+#                                   s_n) <= convert_timestamp_to_datetime(timestamp_value[1])]
+#                 for timestamp in timestamps:
+#                     found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
+#                     if found:
+#                         sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
+#                     else:
+#                         logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
+                        
+#             # Handle cases where temporal_logic is not specified (default to 'at')
+#             else:
+#                 temporal_granularity = ts.get('entity_type')
+#                 if not temporal_granularity:
+#                     logger.warning("Missing entity_type in timestamp candidate")
+#                     continue
+#                 timestamp_value = ts.get('timestamp')
+#                 if not timestamp_value:
+#                     logger.warning("Missing timestamp in timestamp candidate")
+#                     continue
+                
+#                 found, matched_key = _find_timestamp_in_hierarchy(timestamp_value, temporal_hierarchy)
+#                 if found:
+#                     sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
+#                     timestamps.append(matched_key)
+#                     logger.info(f"Found timestamp match: {timestamp_value} -> {matched_key}")
+#                 else:
+#                     logger.warning(f"Timestamp {timestamp_value} not found in temporal hierarchy")
+                        
+#         except Exception as e:
+#             logger.warning(f"Error processing timestamp candidate {ts}: {e}")
+#             continue
+
+#     return timestamps, sub_timestamps, temporal_granularity
 async def _retrieve_timestamp(
         query,
         temporal_hierarchy: dict[str, SingleTemporalSchema],
         global_config: dict, ):
-    use_llm_func: callable = global_config["best_model_func"]
-    retrieval_timestamp_prompt = PROMPTS['extract_timestamp_in_query']
-    context_base = dict(
-        tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
-        record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
-        completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"],
-        timestamp_format=json.dumps(PROMPTS["DEFAULT_TIMESTAMP_FORMAT"]),
-        timestamp_types=",".join(PROMPTS["DEFAULT_TEMPORAL_HIERARCHY"])
-    )
+    """
+    【EgoLife 专属改造】：正则提取时间窗口
+    直接从查询中提取 [start_sec, end_sec] 格式的时间区间，拒绝大模型瞎猜。
+    """
+    import re
+    # 匹配类似于 [40000, 45000] 的格式
+    match = re.search(r'\[(\d+),\s*(\d+)\]', query)
+    if match:
+        start_sec = int(match.group(1))
+        end_sec = int(match.group(2))
+        logger.info(f"🎯 [EgoLife] Parsed numeric time window from query: {start_sec} to {end_sec}")
+        # 伪造一个特殊的 RANGE 标识传给下游
+        return [f"RANGE_{start_sec}_{end_sec}"], [], None
     
-    try:
-        final_result = await use_llm_func(retrieval_timestamp_prompt.format(input_text=query, **context_base))
-    except Exception as e:
-        logger.info(f"An error occurred in timestamp extraction: {e}")
-        final_result = ""
-    
-    # Handle None result from LLM function
-    if final_result is None:
-        logger.warning("LLM function returned None for timestamp extraction, using empty string")
-        final_result = ""
-    
-    # Handle different return types from LLM function
-    if isinstance(final_result, tuple):
-        final_result = final_result[0] if len(final_result) > 0 else ""
-    elif isinstance(final_result, list):
-        final_result = final_result[0].get("text", "") if len(final_result) > 0 and isinstance(final_result[0], dict) else ""
+    logger.info("🌐 [EgoLife] No specific time window found in query. Will search globally.")
+    return [], [], None
 
-    # Ensure final_result is a string
-    if not isinstance(final_result, str):
-        logger.warning(f"Unexpected final_result type: {type(final_result)}, converting to string")
-        final_result = str(final_result) if final_result is not None else ""
-
-    # If we still don't have a valid string, return empty results
-    if not final_result.strip():
-        logger.warning("No valid timestamp extraction result, returning empty results")
-        return [], [], None
-
-    records = split_string_by_multi_markers(
-        final_result,
-        [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]],
-    )
-
-    timestamp_candidates, temporal_granularity = [], None
-    
-    # Enhanced timestamp processing with centralized temporal normalizer
-    normalizer = get_temporal_normalizer()
-    
-    for record in records:
-        record = re.search(r"\((.*)\)", record)
-        if record is None:
-            continue
-        record = record.group(1)
-        record_attributes = split_string_by_multi_markers(
-            record, [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]
-        )
-        
-        if_timestamp = await _handle_single_timestamp_extraction(
-            record_attributes,
-        )
-        if if_timestamp is not None:
-            # Enhanced normalization for timestamp values
-            if normalizer:
-                if isinstance(if_timestamp.get('timestamp'), str):
-                    timestamp_value = if_timestamp['timestamp'].strip('"')
-                    # Try to normalize the timestamp using the enhanced normalizer
-                    normalized_result = normalizer.normalize_temporal_expression(timestamp_value)
-                    if normalized_result.normalized_forms:
-                        # Use the first normalized form (most confident) without quotes to match temporal hierarchy keys
-                        if_timestamp['timestamp'] = normalized_result.normalized_forms[0]
-                        if_timestamp['normalized_confidence'] = normalized_result.confidence
-                        if_timestamp['normalized_forms'] = normalized_result.normalized_forms  # Store all forms for potential use
-                        logger.info(f"Enhanced normalized timestamp: {timestamp_value} -> {normalized_result.normalized_forms[0]} (confidence: {normalized_result.confidence}, type: {normalized_result.normalization_type})")
-                elif isinstance(if_timestamp.get('timestamp'), list):
-                    # Handle list of timestamps (for 'between' logic)
-                    normalized_timestamps = []
-                    for ts in if_timestamp['timestamp']:
-                        ts_clean = ts.strip('"')
-                        normalized_result = normalizer.normalize_temporal_expression(ts_clean)
-                        if normalized_result.normalized_forms:
-                            # Use the first normalized form without quotes to match temporal hierarchy keys
-                            normalized_timestamps.append(normalized_result.normalized_forms[0])
-                            logger.info(f"Enhanced normalized timestamp: {ts_clean} -> {normalized_result.normalized_forms[0]} (confidence: {normalized_result.confidence}, type: {normalized_result.normalization_type})")
-                        else:
-                            normalized_timestamps.append(ts)
-                    if_timestamp['timestamp'] = normalized_timestamps
-            
-            timestamp_candidates.append(if_timestamp)
-    
-    # search real timestamps in graph
-    type2num = PROMPTS["DEFAULT_TEMPORAL_HIERARCHY_LEVEL"]
-    timestamps = []
-    sub_timestamps = []
-    
-    for ts in timestamp_candidates:
-        if ts is None:
-            logger.warning("Skipping None timestamp candidate")
-            continue
-        try:
-            if ts.get('temporal_logic') == 'before':
-                temporal_granularity = ts.get('entity_type')
-                if not temporal_granularity:
-                    logger.warning("Missing entity_type in timestamp candidate")
-                    continue
-                sibling_nodes = [key for key, value in temporal_hierarchy.items() if
-                                 value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
-                sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
-                timestamp_value = ts.get('timestamp')
-                if not timestamp_value:
-                    logger.warning("Missing timestamp in timestamp candidate")
-                    continue
-                timestamps = [s_n for s_n in sibling_nodes_sorted if
-                              convert_timestamp_to_datetime(s_n) < convert_timestamp_to_datetime(timestamp_value)]
-                for timestamp in timestamps:
-                    found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
-                    if found:
-                        sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
-                    else:
-                        logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
-                        
-            elif ts.get('temporal_logic') == 'after':
-                temporal_granularity = ts.get('entity_type')
-                if not temporal_granularity:
-                    logger.warning("Missing entity_type in timestamp candidate")
-                    continue
-                sibling_nodes = [key for key, value in temporal_hierarchy.items() if
-                                 value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
-                sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
-
-                timestamp_value = ts.get('timestamp')
-                if not timestamp_value:
-                    logger.warning("Missing timestamp in timestamp candidate")
-                    continue
-                timestamps = [s_n for s_n in sibling_nodes_sorted if
-                              convert_timestamp_to_datetime(s_n) > convert_timestamp_to_datetime(timestamp_value)]
-                for timestamp in timestamps:
-                    found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
-                    if found:
-                        sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
-                    else:
-                        logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
-                        
-            elif ts.get('temporal_logic') == 'at':
-                temporal_granularity = ts.get('entity_type')
-                if not temporal_granularity:
-                    logger.warning("Missing entity_type in timestamp candidate")
-                    continue
-                timestamp_value = ts.get('timestamp')
-                if not timestamp_value:
-                    logger.warning("Missing timestamp in timestamp candidate")
-                    continue
-                found, matched_key = _find_timestamp_in_hierarchy(timestamp_value, temporal_hierarchy)
-                if found:
-                    sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
-                    timestamps.append(matched_key)
-                else:
-                    logger.warning(f"Timestamp {timestamp_value} not found in temporal hierarchy")
-                    
-            elif ts.get('temporal_logic') == 'between':
-                temporal_granularity = ts.get('entity_type')
-                if not temporal_granularity:
-                    logger.warning("Missing entity_type in timestamp candidate")
-                    continue
-                timestamp_value = ts.get('timestamp')
-                if not timestamp_value or not isinstance(timestamp_value, list) or len(timestamp_value) < 2:
-                    logger.warning("Missing or invalid timestamp list in timestamp candidate")
-                    continue
-                sibling_nodes = [key for key, value in temporal_hierarchy.items() if
-                                 value['level'] == type2num.get(temporal_granularity.lower(), 'UNKNOWN')]
-                sibling_nodes_sorted = sort_timestamp_by_datetime(sibling_nodes)
-                timestamps = [s_n for s_n in sibling_nodes_sorted if
-                              convert_timestamp_to_datetime(timestamp_value[0]) <= convert_timestamp_to_datetime(
-                                  s_n) <= convert_timestamp_to_datetime(timestamp_value[1])]
-                for timestamp in timestamps:
-                    found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
-                    if found:
-                        sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
-                    else:
-                        logger.warning(f"Timestamp {timestamp} not found in temporal hierarchy")
-                        
-            # Handle cases where temporal_logic is not specified (default to 'at')
-            else:
-                temporal_granularity = ts.get('entity_type')
-                if not temporal_granularity:
-                    logger.warning("Missing entity_type in timestamp candidate")
-                    continue
-                timestamp_value = ts.get('timestamp')
-                if not timestamp_value:
-                    logger.warning("Missing timestamp in timestamp candidate")
-                    continue
-                
-                found, matched_key = _find_timestamp_in_hierarchy(timestamp_value, temporal_hierarchy)
-                if found:
-                    sub_timestamps.extend(temporal_hierarchy[matched_key]['sub_communities'])
-                    timestamps.append(matched_key)
-                    logger.info(f"Found timestamp match: {timestamp_value} -> {matched_key}")
-                else:
-                    logger.warning(f"Timestamp {timestamp_value} not found in temporal hierarchy")
-                        
-        except Exception as e:
-            logger.warning(f"Error processing timestamp candidate {ts}: {e}")
-            continue
-
-    return timestamps, sub_timestamps, temporal_granularity
-
-
-# Helper function: extract temporal granularity
-async def _extract_temporal_granularity(query: str,
-                                        global_config: dict,
-                                        query_param: QueryParam,
-                                        ):
-    temporal_granularity = None
+async def _extract_temporal_granularity(query: str, global_config: dict, query_param: QueryParam):
+    """
+    【EgoLife 专属改造】：直接返回 SEC，拒绝调用大模型。
+    """
+    # 如果外部参数传了粒度，用外部的
     if query_param.temporal_granularity:
-        temporal_granularity = query_param.temporal_granularity
-    else:
-        use_llm_func: callable = global_config["best_model_func"]
-        temporal_hierarchy_prompt = PROMPTS['extract_temporal_hierarchy']
-        context_base = dict(
-            tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
-            record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
-            completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"],
-            timestamp_format=json.dumps(PROMPTS["DEFAULT_TIMESTAMP_FORMAT"]),
-            timestamp_types=",".join(PROMPTS["DEFAULT_TEMPORAL_HIERARCHY"])
-        )
-        try:
-            llm_temporal_granularity = await use_llm_func(
-                temporal_hierarchy_prompt.format(input_text=query, **context_base))
-        except Exception as e:
-            logger.info(f"An error occurred: {e}")
-            llm_temporal_granularity = ("",)
-        
-        # Handle None result from LLM function
-        if llm_temporal_granularity is None:
-            logger.warning("LLM function returned None for temporal granularity, using empty string")
-            llm_temporal_granularity = ("",)
-        
-        llm_temporal_granularity = llm_temporal_granularity[0]
-        if isinstance(llm_temporal_granularity, list):
-            llm_temporal_granularity = llm_temporal_granularity[0]["text"]
-        records = split_string_by_multi_markers(
-            llm_temporal_granularity,
-            [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]],
-        )
+        return query_param.temporal_granularity
+    
+    # 否则针对 EgoLife 场景，直接硬编码返回 SEC
+    # 因为我们的数据和正则提取结果都是秒级偏移量
+    logger.info("🎯 [EgoLife] Hardcoded granularity to SEC")
+    return "SEC"
 
-        # Add safety check for empty records list
-        if not records:
-            logger.warning("No records found in temporal granularity extraction")
-            return temporal_granularity
+    # --- 以下原本调用 use_llm_func 的代码可以直接删掉或注释掉 ---
+
+# # Helper function: extract temporal granularity
+# async def _extract_temporal_granularity(query: str,
+#                                         global_config: dict,
+#                                         query_param: QueryParam,
+#                                         ):
+#     temporal_granularity = None
+#     if query_param.temporal_granularity:
+#         temporal_granularity = query_param.temporal_granularity
+#     else:
+#         use_llm_func: callable = global_config["best_model_func"]
+#         temporal_hierarchy_prompt = PROMPTS['extract_temporal_hierarchy']
+#         context_base = dict(
+#             tuple_delimiter=PROMPTS["DEFAULT_TUPLE_DELIMITER"],
+#             record_delimiter=PROMPTS["DEFAULT_RECORD_DELIMITER"],
+#             completion_delimiter=PROMPTS["DEFAULT_COMPLETION_DELIMITER"],
+#             timestamp_format=json.dumps(PROMPTS["DEFAULT_TIMESTAMP_FORMAT"]),
+#             timestamp_types=",".join(PROMPTS["DEFAULT_TEMPORAL_HIERARCHY"])
+#         )
+#         try:
+#             llm_temporal_granularity = await use_llm_func(
+#                 temporal_hierarchy_prompt.format(input_text=query, **context_base))
+#         except Exception as e:
+#             logger.info(f"An error occurred: {e}")
+#             llm_temporal_granularity = ("",)
+        
+#         # Handle None result from LLM function
+#         if llm_temporal_granularity is None:
+#             logger.warning("LLM function returned None for temporal granularity, using empty string")
+#             llm_temporal_granularity = ("",)
+        
+#         llm_temporal_granularity = llm_temporal_granularity[0]
+#         if isinstance(llm_temporal_granularity, list):
+#             llm_temporal_granularity = llm_temporal_granularity[0]["text"]
+#         records = split_string_by_multi_markers(
+#             llm_temporal_granularity,
+#             [PROMPTS["DEFAULT_RECORD_DELIMITER"], PROMPTS["DEFAULT_COMPLETION_DELIMITER"]],
+#         )
+
+#         # Add safety check for empty records list
+#         if not records:
+#             logger.warning("No records found in temporal granularity extraction")
+#             return temporal_granularity
             
-        record = re.search(r"\((.*)\)", records[0])
-        if record:
-            record = record.group(1)
-            record_attributes = split_string_by_multi_markers(
-                record, [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]
-            )
-            if len(record_attributes) >= 2:
-                temporal_granularity = clean_str(record_attributes[1].lower())
-                temporal_granularity = temporal_granularity.strip('"').upper() if isinstance(temporal_granularity, str) else temporal_granularity.value.upper()
-    return temporal_granularity
+#         record = re.search(r"\((.*)\)", records[0])
+#         if record:
+#             record = record.group(1)
+#             record_attributes = split_string_by_multi_markers(
+#                 record, [PROMPTS["DEFAULT_TUPLE_DELIMITER"]]
+#             )
+#             if len(record_attributes) >= 2:
+#                 temporal_granularity = clean_str(record_attributes[1].lower())
+#                 temporal_granularity = temporal_granularity.strip('"').upper() if isinstance(temporal_granularity, str) else temporal_granularity.value.upper()
+#     return temporal_granularity
 
 
 # Helper function: timestamp alignment
+# async def _timestamp_alignment(
+#         timestamp_in_query: list[str],
+#         temporal_granularity: str,
+#         temporal_hierarchy: dict[str, SingleTemporalSchema],
+#         preferred_temporal_granularity: None = None,
+# ):
+#     from ..utils.helpers import get_parent_timestamp_name
+    
+#     type2num = PROMPTS["DEFAULT_TEMPORAL_HIERARCHY_LEVEL"]
+#     aligned_timestamp_in_query = []
+    
+#     # Debug: Log input parameters
+#     logger.info(f"DEBUG: _timestamp_alignment called with:")
+#     logger.info(f"DEBUG:   timestamp_in_query: {timestamp_in_query}")
+#     logger.info(f"DEBUG:   temporal_granularity: {temporal_granularity}")
+#     logger.info(f"DEBUG:   preferred_temporal_granularity: {preferred_temporal_granularity}")
+#     logger.info(f"DEBUG:   temporal_hierarchy keys: {list(temporal_hierarchy.keys())}")
+#     logger.info(f"DEBUG:   type2num: {type2num}")
+    
+#     if timestamp_in_query and preferred_temporal_granularity:
+#         logger.info(f"DEBUG: Case 1: Both timestamp_in_query and preferred_temporal_granularity exist")
+#         if preferred_temporal_granularity == temporal_granularity:
+#             logger.info(f"DEBUG:   Granularities match, using timestamp_in_query as-is")
+#             aligned_timestamp_in_query = timestamp_in_query
+#         # break down
+#         elif type2num.get(preferred_temporal_granularity.lower(), 'UNKNOWN') > type2num.get(
+#                 temporal_granularity.lower(), 'UNKNOWN'):
+#             logger.info(f"DEBUG:   Preferred granularity is higher level, breaking down timestamps")
+#             for timestamp in timestamp_in_query:
+#                 found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
+#                 if found:
+#                     timestamp_data = temporal_hierarchy[matched_key]
+#                     if 'sub_communities' in timestamp_data:
+#                         logger.info(f"DEBUG:     Adding sub_communities for {timestamp} -> {matched_key}: {timestamp_data['sub_communities']}")
+#                         aligned_timestamp_in_query.extend(timestamp_data['sub_communities'])
+#             aligned_timestamp_in_query.extend(timestamp_in_query)
+#         # higher level
+#         elif type2num.get(preferred_temporal_granularity.lower(), 'UNKNOWN') < type2num.get(
+#                 temporal_granularity.lower(), 'UNKNOWN'):
+#             logger.info(f"DEBUG:   Preferred granularity is lower level, getting parent timestamps")
+#             aligned_timestamp_in_query = [get_parent_timestamp_name(timestamp, preferred_temporal_granularity) for
+#                                           timestamp in timestamp_in_query]
+#             aligned_timestamp_in_query.extend(timestamp_in_query)
+#     elif not timestamp_in_query and preferred_temporal_granularity:
+#         logger.info(f"DEBUG: Case 2: No timestamp_in_query but preferred_temporal_granularity exists")
+#         aligned_timestamp_in_query = [key for key, value in temporal_hierarchy.items() if
+#                                       value['level'] == preferred_temporal_granularity]
+#         logger.info(f"DEBUG:   Found timestamps with preferred granularity: {aligned_timestamp_in_query}")
+#     elif timestamp_in_query and not preferred_temporal_granularity:
+#         logger.info(f"DEBUG: Case 3: timestamp_in_query exists but no preferred_temporal_granularity")
+#         aligned_timestamp_in_query = timestamp_in_query
+#     else:
+#         logger.info(f"DEBUG: Case 4: Neither timestamp_in_query nor preferred_temporal_granularity exists")
+    
+#     logger.info(f"DEBUG: Final aligned_timestamp_in_query: {aligned_timestamp_in_query}")
+#     return aligned_timestamp_in_query
 async def _timestamp_alignment(
         timestamp_in_query: list[str],
         temporal_granularity: str,
         temporal_hierarchy: dict[str, SingleTemporalSchema],
         preferred_temporal_granularity: None = None,
 ):
-    from ..utils.helpers import get_parent_timestamp_name
-    
-    type2num = PROMPTS["DEFAULT_TEMPORAL_HIERARCHY_LEVEL"]
-    aligned_timestamp_in_query = []
-    
-    # Debug: Log input parameters
-    logger.info(f"DEBUG: _timestamp_alignment called with:")
-    logger.info(f"DEBUG:   timestamp_in_query: {timestamp_in_query}")
-    logger.info(f"DEBUG:   temporal_granularity: {temporal_granularity}")
-    logger.info(f"DEBUG:   preferred_temporal_granularity: {preferred_temporal_granularity}")
-    logger.info(f"DEBUG:   temporal_hierarchy keys: {list(temporal_hierarchy.keys())}")
-    logger.info(f"DEBUG:   type2num: {type2num}")
-    
-    if timestamp_in_query and preferred_temporal_granularity:
-        logger.info(f"DEBUG: Case 1: Both timestamp_in_query and preferred_temporal_granularity exist")
-        if preferred_temporal_granularity == temporal_granularity:
-            logger.info(f"DEBUG:   Granularities match, using timestamp_in_query as-is")
-            aligned_timestamp_in_query = timestamp_in_query
-        # break down
-        elif type2num.get(preferred_temporal_granularity.lower(), 'UNKNOWN') > type2num.get(
-                temporal_granularity.lower(), 'UNKNOWN'):
-            logger.info(f"DEBUG:   Preferred granularity is higher level, breaking down timestamps")
-            for timestamp in timestamp_in_query:
-                found, matched_key = _find_timestamp_in_hierarchy(timestamp, temporal_hierarchy)
-                if found:
-                    timestamp_data = temporal_hierarchy[matched_key]
-                    if 'sub_communities' in timestamp_data:
-                        logger.info(f"DEBUG:     Adding sub_communities for {timestamp} -> {matched_key}: {timestamp_data['sub_communities']}")
-                        aligned_timestamp_in_query.extend(timestamp_data['sub_communities'])
-            aligned_timestamp_in_query.extend(timestamp_in_query)
-        # higher level
-        elif type2num.get(preferred_temporal_granularity.lower(), 'UNKNOWN') < type2num.get(
-                temporal_granularity.lower(), 'UNKNOWN'):
-            logger.info(f"DEBUG:   Preferred granularity is lower level, getting parent timestamps")
-            aligned_timestamp_in_query = [get_parent_timestamp_name(timestamp, preferred_temporal_granularity) for
-                                          timestamp in timestamp_in_query]
-            aligned_timestamp_in_query.extend(timestamp_in_query)
-    elif not timestamp_in_query and preferred_temporal_granularity:
-        logger.info(f"DEBUG: Case 2: No timestamp_in_query but preferred_temporal_granularity exists")
-        aligned_timestamp_in_query = [key for key, value in temporal_hierarchy.items() if
-                                      value['level'] == preferred_temporal_granularity]
-        logger.info(f"DEBUG:   Found timestamps with preferred granularity: {aligned_timestamp_in_query}")
-    elif timestamp_in_query and not preferred_temporal_granularity:
-        logger.info(f"DEBUG: Case 3: timestamp_in_query exists but no preferred_temporal_granularity")
-        aligned_timestamp_in_query = timestamp_in_query
-    else:
-        logger.info(f"DEBUG: Case 4: Neither timestamp_in_query nor preferred_temporal_granularity exists")
-    
-    logger.info(f"DEBUG: Final aligned_timestamp_in_query: {aligned_timestamp_in_query}")
-    return aligned_timestamp_in_query
+    """【EgoLife 专属改造】：直接透传我们的 RANGE 标识，不进行任何层级对齐"""
+    return timestamp_in_query
 
 
 # Helper function: get seed nodes from relations
@@ -1516,70 +1558,68 @@ async def _retrieve_chunks_with_ppr_algorithm(
         return []
     
     # Step 2: Filter edges by timestamps T_q to get temporally filtered seed set V^t_q
+    # Step 2: Filter edges by timestamps T_q to get temporally filtered seed set V^t_q
     logger.info(f"========== Step 2: Filter Relations by Timestamps ==========")
     logger.info(f"Query timestamps (aligned): {aligned_timestamp_in_query}")
-    no_timestamp = not aligned_timestamp_in_query
-    logger.info(f"No timestamp filtering: {no_timestamp}")
+    
+    # 【EgoLife 改造】：解析我们的时间区间
+    time_range = None
+    if aligned_timestamp_in_query and aligned_timestamp_in_query[0].startswith("RANGE_"):
+        parts = aligned_timestamp_in_query[0].split('_')
+        time_range = (int(parts[1]), int(parts[2]))
+        no_timestamp = False
+        logger.info(f"========== EgoLife Range: {time_range[0]} <= sec <= {time_range[1]} ==========")
+    else:
+        no_timestamp = True
+        logger.info(f"========== No time range specified, using global search ==========")
+    
     seed_nodes = set()
     relation_metadata = {}  # Store relation metadata: {(src, tgt, timestamp): similarity}
 
-    timestamps_set = set()
-    if not no_timestamp and temporal_hierarchy:
-        logger.info(f"Expanding timestamps using temporal hierarchy...")
-        for query_ts in aligned_timestamp_in_query:
-            descendants = _get_all_descendant_timestamps(query_ts, temporal_hierarchy)
-            logger.info(f"  '{query_ts}' -> {len(descendants)} descendants: {sorted(list(descendants))[:10]}...")
-            timestamps_set.update(descendants)
-        # strip quotes
-        timestamps_set = {ts.replace('"', '').replace("'", '') for ts in timestamps_set}
-        logger.info(f"Expanded from {len(aligned_timestamp_in_query)} to {len(timestamps_set)} total timestamps")
-        logger.info(f"All expanded timestamps: {sorted(list(timestamps_set))}")
-    elif not no_timestamp:
-        timestamps_set = {ts.replace('"', '').replace("'", '') for ts in aligned_timestamp_in_query}
-        logger.info(f"No temporal hierarchy available, using query timestamps as-is: {sorted(list(timestamps_set))}")
-    
     logger.info(f"Processing {len(relations_query_result)} relations to extract seed nodes...")
     matched_count = 0
     skipped_count = 0
     for idx, relation in enumerate(relations_query_result):
-        entity_name = relation.get('entity_name', '')
-        similarity = relation.get('similarity', 0.0)
-        
-        # Parse relation name: format is "src_tgt_timestamp"
-        names = entity_name.split('_')
-        if len(names) >= 2:
-            src_id = names[0]
-            tgt_id = names[1]
+            entity_name = relation.get('entity_name', '')
+            similarity = relation.get('similarity', 0.0)
             
+            # 【EgoLife 终极修复】：安全解析带有下划线的关系名 (例如 JAKE_PHONE_sec_40200)
+            import re
+            sec_match = re.search(r'sec_(\d+)', entity_name)
+            
+            if not sec_match:
+                skipped_count += 1
+                continue
+                
+            # 精准抓取纯数字，绝不报错
+            edge_sec = int(sec_match.group(1))
+            timestamp_str = f"sec_{edge_sec}"
+            
+            # 提取 src_id 和 tgt_id (把尾部的 _sec_xxxx 截掉，再分割前面的部分)
+            src_tgt_str = entity_name[:sec_match.start() - 1]
+            names = src_tgt_str.split('_')
+            
+            if len(names) >= 2:
+                src_id = names[0]
+                tgt_id = names[1]
+            else:
+                skipped_count += 1
+                continue
+                
             if no_timestamp:
-                # No timestamp filtering: include all relations 
                 seed_nodes.add(src_id)
                 seed_nodes.add(tgt_id)
-                if idx < 5:  # Log first 5 for debugging
-                    logger.info(f"  [{idx+1}] {entity_name} -> seed nodes: {src_id}, {tgt_id} (no timestamp filter)")
                 matched_count += 1
             else:
-                # Filter by timestamps: only include relations with timestamps in T_q
-                if len(names) == 3: 
-                    timestamp = names[2]
-                    # Strip quotes from timestamp for comparison 
-                    timestamp_clean = timestamp.replace('"', '').replace("'", '')
-                    if timestamp_clean in timestamps_set:
-                        seed_nodes.add(src_id)
-                        seed_nodes.add(tgt_id)
-                        relation_metadata[(src_id, tgt_id, timestamp_clean)] = similarity
-                        if matched_count < 5:  # Log first 5 matches
-                            logger.info(f"  [{idx+1}] {entity_name} -> MATCHED (timestamp: {timestamp_clean}) -> seed nodes: {src_id}, {tgt_id}")
-                        matched_count += 1
-                    else:
-                        if skipped_count < 5:  # Log first 5 skips
-                            logger.info(f"  [{idx+1}] {entity_name} -> SKIPPED (timestamp: {timestamp_clean} not in timestamps_set)")
-                        skipped_count += 1
-                elif len(names) == 2:
-                    # No timestamp in relation name - could include or exclude based on policy
-                    # For now, exclude
-                    if skipped_count < 5:
-                        logger.info(f"  [{idx+1}] {entity_name} -> SKIPPED (no timestamp in relation name)")
+                # 完美的数学区间精确比较
+                if time_range[0] <= edge_sec <= time_range[1]:
+                    seed_nodes.add(src_id)
+                    seed_nodes.add(tgt_id)
+                    relation_metadata[(src_id, tgt_id, timestamp_str)] = similarity
+                    if matched_count < 5:
+                        logger.info(f"  [{idx+1}] MATCHED: {edge_sec} is in range [{time_range[0]}, {time_range[1]}]")
+                    matched_count += 1
+                else:
                     skipped_count += 1
     
     logger.info(f"Filtering summary: {matched_count} relations matched, {skipped_count} skipped")
@@ -1592,7 +1632,7 @@ async def _retrieve_chunks_with_ppr_algorithm(
             names = entity_name.split('_')
             if len(names) >= 3:
                 relation_timestamps.add(names[2])
-        logger.warning(f"Query timestamps (expanded): {sorted(list(timestamps_set))}")
+        # logger.warning(f"Query timestamps (expanded): {sorted(list(timestamps_set))}")
         logger.warning(f"Found relation timestamps in retrieved relations: {sorted(list(relation_timestamps))[:30]}")
         logger.warning(f"Total unique relation timestamps: {len(relation_timestamps)}")
         return []
@@ -1676,19 +1716,16 @@ async def _retrieve_chunks_with_ppr_algorithm(
                         chunk_edge_similarities[chunk_id].append(edge_similarity)
                         chunks_scored += 1
                 else:
-                    # Filter by timestamps: 1[τ ∈ T_q] = 1 only if τ ∈ T_q
-                    # Use expanded timestamps_set for matching
-                    for timestamp_clean in timestamps_set:
-                        # Check both with and without quotes
-                        for ts_variant in [timestamp_clean, f'"{timestamp_clean}"', timestamp_clean.replace('"', '')]:
-                            if ts_variant in source_id_dict:
-                                chunk_id = source_id_dict[ts_variant]
-                                # Accumulate edge score: Σ s(ε) where 1[τ ∈ T_q] = 1
+                    # 【EgoLife 改造】：给落在时间区间内的边打分
+                    for timestamp_str, chunk_id in source_id_dict.items():
+                        try:
+                            edge_sec = int(timestamp_str.replace("sec_", ""))
+                            if time_range[0] <= edge_sec <= time_range[1]:
                                 chunk_edge_scores[chunk_id] += edge_score
-                                # Store similarity for weight calculation
                                 chunk_edge_similarities[chunk_id].append(edge_similarity)
                                 chunks_scored += 1
-                                break
+                        except:
+                            pass
             elif isinstance(source_id_dict, str):
                 # Regular edges: source_id is a string (GRAPH_FIELD_SEP-separated chunk IDs)
                 chunk_ids = split_string_by_multi_markers(source_id_dict, [GRAPH_FIELD_SEP])
@@ -1834,8 +1871,6 @@ async def _iterative_evidence_retrieval(
     logger.info(f"[LOCAL QUERY] Evidence summary: {len(all_evidence['entities'])} entities, {len(all_evidence['relations'])} relations, {len(all_evidence['communities'])} communities, {len(all_evidence['text_units'])} text_units")
     return all_evidence
 
-
-# Helper function: supplemental evidence retrieval
 async def _supplemental_evidence_retrieval(
         query: str,
         entities_vdb: BaseVectorStorage,
@@ -1850,173 +1885,254 @@ async def _supplemental_evidence_retrieval(
         text_chunks_db: BaseKVStorage[TextChunkSchema],
 ) -> dict:
     """
-    Supplemental evidence retrieval when primary retrieval is insufficient.
+    【EgoLife 专属补充检索】：坚决不拓展时间，绝对不保留区间外数据。
+    基于实体语义召回 -> 图谱反查边 -> 严格时间物理过滤。
     """
     additional_evidence = {
-        'entities': [],
-        'relations': [],
-        'communities': [],
-        'text_units': []
+        'entities': [], 'relations': [], 'communities': [], 'text_units': []
     }
     
-    # Strategy 1: Try alternative seed node method
-    if query_param.seed_node_method == "entities":
-        logger.info("Trying relations-based retrieval as supplement")
-        try:
-            relation_results = await _get_seed_nodes_from_relations(query, relations_vdb, query_param.top_k, knowledge_graph_inst)
-            if relation_results:
-                # Get node data for relation results
-                relation_node_datas = await asyncio.gather(
-                    *[knowledge_graph_inst.get_node(r["entity_name"]) for r in relation_results]
-                )
-                node_degrees = await asyncio.gather(
-                    *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in relation_results]
-                )
-                relation_node_datas = []
-                for k, n, d in zip(relation_results, relation_node_datas, node_degrees):
-                    if n is not None:
-                        rank = await calculate_temporal_aware_rank(
-                            n, 
-                            aligned_timestamp_in_query, 
-                            temporal_hierarchy, 
-                            d,
-                            query
-                        )
-                        relation_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
-                
-                # Filter out duplicates
-                existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', [])}
-                new_entities = [e for e in relation_node_datas if e["entity_name"] not in existing_entity_names]
-                additional_evidence['entities'].extend(new_entities)
-        except Exception as e:
-            logger.warning(f"Failed to get supplemental relation results: {e}")
-    
-    # Strategy 2: Try broader temporal search
-    if aligned_timestamp_in_query and len(additional_evidence['entities']) < 2:
-        logger.info("Trying broader temporal search as supplement")
-        try:
-            # Get all available timestamps in the same year
-            query_years = set()
-            for ts in aligned_timestamp_in_query:
-                if isinstance(ts, str):
-                    if ts.isdigit() and len(ts) == 4:
-                        query_years.add(ts)
-                    elif '-' in ts:
-                        year_part = ts.split('-')[0]
-                        if year_part.isdigit() and len(year_part) == 4:
-                            query_years.add(year_part)
-            
-            if query_years:
-                # Get all timestamps in the same years
-                broader_timestamps = []
-                for ts in temporal_hierarchy.keys():
-                    ts_clean = ts.strip('"')
-                    if any(year in ts_clean for year in query_years):
-                        broader_timestamps.append(ts)
-                
-                if broader_timestamps:
-                    sub_graph_entities = await _get_entities_from_temporal_subgraph(broader_timestamps, temporal_hierarchy)
-                    broader_results = await entities_vdb.temporal_query(query, sub_graph_entities=sub_graph_entities,
-                                                                        top_k=query_param.top_k)
-                    
-                    if broader_results:
-                        broader_node_datas = await asyncio.gather(
-                            *[knowledge_graph_inst.get_node(r["entity_name"]) for r in broader_results]
-                        )
-                        broader_node_degrees = await asyncio.gather(
-                            *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in broader_results]
-                        )
-                        broader_node_datas = []
-                        for k, n, d in zip(broader_results, broader_node_datas, broader_node_degrees):
-                            if n is not None:
-                                rank = await calculate_temporal_aware_rank(
-                                    n, 
-                                    aligned_timestamp_in_query, 
-                                    temporal_hierarchy, 
-                                    d,
-                                    query
-                                )
-                                broader_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
-                        
-                        # Filter out duplicates
-                        existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', []) + additional_evidence['entities']}
-                        new_broader_entities = [e for e in broader_node_datas if e["entity_name"] not in existing_entity_names]
-                        additional_evidence['entities'].extend(new_broader_entities)
-        except Exception as e:
-            logger.warning(f"Failed to get broader temporal results: {e}")
-    
-    # Strategy 3: Try general search with higher top_k
-    if len(additional_evidence['entities']) < 2:
-        logger.info("Trying general search with higher top_k as supplement")
-        try:
-            general_results = await entities_vdb.query(query, top_k=query_param.top_k * 2)
-            if general_results:
-                general_node_datas = await asyncio.gather(
-                    *[knowledge_graph_inst.get_node(r["entity_name"]) for r in general_results]
-                )
-                general_node_degrees = await asyncio.gather(
-                    *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in general_results]
-                )
-                general_node_datas = []
-                for k, n, d in zip(general_results, general_node_datas, general_node_degrees):
-                    if n is not None:
-                        rank = await calculate_temporal_aware_rank(
-                            n, 
-                            aligned_timestamp_in_query, 
-                            temporal_hierarchy, 
-                            d,
-                            query
-                        )
-                        general_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
-                
-                # Filter out duplicates
-                existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', []) + additional_evidence['entities']}
-                new_general_entities = [e for e in general_node_datas if e["entity_name"] not in existing_entity_names]
-                additional_evidence['entities'].extend(new_general_entities)
-        except Exception as e:
-            logger.warning(f"Failed to get general search results: {e}")
-    
-    # Strategy 4: Get additional relations for new entities
-    if additional_evidence['entities']:
-        try:
-            additional_relations = await _find_most_related_temporal_edges_from_entities(
-                additional_evidence['entities'], query_param, knowledge_graph_inst, aligned_timestamp_in_query, query_param.top_k,
-                temporal_hierarchy, query
-            )
-            additional_evidence['relations'] = additional_relations
-        except Exception as e:
-            logger.warning(f"Failed to get additional relations: {e}")
-    
-    # Strategy 5: Get additional communities
+    # 1. 重新解析时间区间（继承 EgoLife 的绝对约束）
+    time_range = None
+    if aligned_timestamp_in_query and aligned_timestamp_in_query[0].startswith("RANGE_"):
+        parts = aligned_timestamp_in_query[0].split('_')
+        time_range = (int(parts[1]), int(parts[2]))
+        
+    if not time_range:
+        logger.warning("⚠️ 补充检索未发现时间约束，直接退出防止数据污染。")
+        return additional_evidence
+
+    logger.info(f"🎬 [EgoLife 补充检索] 启动实体锚点 + 严格时序[{time_range[0]}, {time_range[1]}]反查...")
+
     try:
-        additional_communities = await _find_most_related_temporal_community_from_entities(
-            query_param, community_reports, aligned_timestamp_in_query
-        )
-        # Filter out duplicates
-        existing_community_ids = {c.get('id', '') for c in existing_evidence.get('communities', [])}
-        new_communities = [c for c in additional_communities if c.get('id', '') not in existing_community_ids]
-        additional_evidence['communities'] = new_communities
+        # Step A: 大范围纯语义搜索实体 (例如直接搜 "black marker" 找回 "WHITEBOARD MARKER")
+        general_results = await entities_vdb.query(query, top_k=query_param.top_k * 5)
+        valid_chunk_ids = set()
+
+        # Step B: 拿着实体回图谱找边，进行极限物理拦截
+        for res in general_results:
+            entity_name = res.get("entity_name", "")
+            if not entity_name:
+                continue
+                
+            # 找到这个实体相连的所有边
+            edges = await knowledge_graph_inst.get_node_edges(entity_name)
+            if not edges: 
+                continue
+                
+            for e in edges:
+                src, tgt = e[0], e[1]
+                edge_data = await knowledge_graph_inst.get_edge(src, tgt)
+                if not edge_data: 
+                    continue
+                
+                # 检查这条边发生的时间
+                source_id_dict = edge_data.get('source_id', {})
+                if isinstance(source_id_dict, dict):
+                    for timestamp_str, chunk_id in source_id_dict.items():
+                        try:
+                            # 提取边的秒数
+                            edge_sec = int(timestamp_str.replace("sec_", ""))
+                            # 【核心红线】：严格的数学判定，绝不通融
+                            if time_range[0] <= edge_sec <= time_range[1]:
+                                valid_chunk_ids.add(chunk_id)
+                        except:
+                            pass
+        
+        # Step C: 将合法区间内的 Chunk 转换为生肉证据
+        for chunk_id in valid_chunk_ids:
+            chunk_data = await text_chunks_db.get_by_id(chunk_id)
+            if chunk_data:
+                additional_evidence['text_units'].append(chunk_data)
+                
+        logger.info(f"🎯 [EgoLife 补充检索] 严格过滤后，强行找回了 {len(additional_evidence['text_units'])} 个合法切片。")
+        
     except Exception as e:
-        logger.warning(f"Failed to get additional communities: {e}")
-    
-    # Strategy 6: Get additional text units
-    if query_param.local_max_token_for_text_unit and additional_evidence['entities']:
-        try:
-            if aligned_timestamp_in_query:
-                additional_text_units = await _find_most_related_temporal_text_unit_from_entities(
-                    additional_evidence['entities'], query_param, text_chunks_db, knowledge_graph_inst, aligned_timestamp_in_query
-                )
-            else:
-                additional_text_units = await _find_most_related_text_unit_from_entities(
-                    additional_evidence['entities'], query_param, text_chunks_db, knowledge_graph_inst,
-                )
-            additional_evidence['text_units'] = additional_text_units
-        except Exception as e:
-            logger.warning(f"Failed to get additional text units: {e}")
-    
-    logger.info(f"Supplemental retrieval added: {len(additional_evidence['entities'])} entities, {len(additional_evidence['relations'])} relations, {len(additional_evidence['communities'])} communities, {len(additional_evidence['text_units'])} text units")
-    
+        logger.error(f"补充检索发生异常: {e}")
+        
     return additional_evidence
+# Helper function: supplemental evidence retrieval
+# async def _supplemental_evidence_retrieval(
+#         query: str,
+#         entities_vdb: BaseVectorStorage,
+#         relations_vdb: BaseVectorStorage,
+#         knowledge_graph_inst: BaseGraphStorage,
+#         aligned_timestamp_in_query: list[str],
+#         temporal_hierarchy: dict[str, SingleTemporalSchema],
+#         query_param: QueryParam,
+#         global_config: dict,
+#         existing_evidence: dict,
+#         community_reports: BaseKVStorage[TemporalSchema],
+#         text_chunks_db: BaseKVStorage[TextChunkSchema],
+# ) -> dict:
+#     """
+#     Supplemental evidence retrieval when primary retrieval is insufficient.
+#     """
+#     additional_evidence = {
+#         'entities': [],
+#         'relations': [],
+#         'communities': [],
+#         'text_units': []
+#     }
+    
+#     # Strategy 1: Try alternative seed node method
+#     if query_param.seed_node_method == "entities":
+#         logger.info("Trying relations-based retrieval as supplement")
+#         try:
+#             relation_results = await _get_seed_nodes_from_relations(query, relations_vdb, query_param.top_k, knowledge_graph_inst)
+#             if relation_results:
+#                 # Get node data for relation results
+#                 relation_node_datas = await asyncio.gather(
+#                     *[knowledge_graph_inst.get_node(r["entity_name"]) for r in relation_results]
+#                 )
+#                 node_degrees = await asyncio.gather(
+#                     *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in relation_results]
+#                 )
+#                 relation_node_datas = []
+#                 for k, n, d in zip(relation_results, relation_node_datas, node_degrees):
+#                     if n is not None:
+#                         rank = await calculate_temporal_aware_rank(
+#                             n, 
+#                             aligned_timestamp_in_query, 
+#                             temporal_hierarchy, 
+#                             d,
+#                             query
+#                         )
+#                         relation_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
+                
+#                 # Filter out duplicates
+#                 existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', [])}
+#                 new_entities = [e for e in relation_node_datas if e["entity_name"] not in existing_entity_names]
+#                 additional_evidence['entities'].extend(new_entities)
+#         except Exception as e:
+#             logger.warning(f"Failed to get supplemental relation results: {e}")
+    
+#     # Strategy 2: Try broader temporal search
+#     if aligned_timestamp_in_query and len(additional_evidence['entities']) < 2:
+#         logger.info("Trying broader temporal search as supplement")
+#         try:
+#             # Get all available timestamps in the same year
+#             query_years = set()
+#             for ts in aligned_timestamp_in_query:
+#                 if isinstance(ts, str):
+#                     if ts.isdigit() and len(ts) == 4:
+#                         query_years.add(ts)
+#                     elif '-' in ts:
+#                         year_part = ts.split('-')[0]
+#                         if year_part.isdigit() and len(year_part) == 4:
+#                             query_years.add(year_part)
+            
+#             if query_years:
+#                 # Get all timestamps in the same years
+#                 broader_timestamps = []
+#                 for ts in temporal_hierarchy.keys():
+#                     ts_clean = ts.strip('"')
+#                     if any(year in ts_clean for year in query_years):
+#                         broader_timestamps.append(ts)
+                
+#                 if broader_timestamps:
+#                     sub_graph_entities = await _get_entities_from_temporal_subgraph(broader_timestamps, temporal_hierarchy)
+#                     broader_results = await entities_vdb.temporal_query(query, sub_graph_entities=sub_graph_entities,
+#                                                                         top_k=query_param.top_k)
+                    
+#                     if broader_results:
+#                         broader_node_datas = await asyncio.gather(
+#                             *[knowledge_graph_inst.get_node(r["entity_name"]) for r in broader_results]
+#                         )
+#                         broader_node_degrees = await asyncio.gather(
+#                             *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in broader_results]
+#                         )
+#                         broader_node_datas = []
+#                         for k, n, d in zip(broader_results, broader_node_datas, broader_node_degrees):
+#                             if n is not None:
+#                                 rank = await calculate_temporal_aware_rank(
+#                                     n, 
+#                                     aligned_timestamp_in_query, 
+#                                     temporal_hierarchy, 
+#                                     d,
+#                                     query
+#                                 )
+#                                 broader_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
+                        
+#                         # Filter out duplicates
+#                         existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', []) + additional_evidence['entities']}
+#                         new_broader_entities = [e for e in broader_node_datas if e["entity_name"] not in existing_entity_names]
+#                         additional_evidence['entities'].extend(new_broader_entities)
+#         except Exception as e:
+#             logger.warning(f"Failed to get broader temporal results: {e}")
+    
+#     # Strategy 3: Try general search with higher top_k
+#     if len(additional_evidence['entities']) < 2:
+#         logger.info("Trying general search with higher top_k as supplement")
+#         try:
+#             general_results = await entities_vdb.query(query, top_k=query_param.top_k * 2)
+#             if general_results:
+#                 general_node_datas = await asyncio.gather(
+#                     *[knowledge_graph_inst.get_node(r["entity_name"]) for r in general_results]
+#                 )
+#                 general_node_degrees = await asyncio.gather(
+#                     *[knowledge_graph_inst.node_degree(r["entity_name"]) for r in general_results]
+#                 )
+#                 general_node_datas = []
+#                 for k, n, d in zip(general_results, general_node_datas, general_node_degrees):
+#                     if n is not None:
+#                         rank = await calculate_temporal_aware_rank(
+#                             n, 
+#                             aligned_timestamp_in_query, 
+#                             temporal_hierarchy, 
+#                             d,
+#                             query
+#                         )
+#                         general_node_datas.append({**n, "entity_name": k["entity_name"], "rank": rank})
+                
+#                 # Filter out duplicates
+#                 existing_entity_names = {e["entity_name"] for e in existing_evidence.get('entities', []) + additional_evidence['entities']}
+#                 new_general_entities = [e for e in general_node_datas if e["entity_name"] not in existing_entity_names]
+#                 additional_evidence['entities'].extend(new_general_entities)
+#         except Exception as e:
+#             logger.warning(f"Failed to get general search results: {e}")
+    
+#     # Strategy 4: Get additional relations for new entities
+#     if additional_evidence['entities']:
+#         try:
+#             additional_relations = await _find_most_related_temporal_edges_from_entities(
+#                 additional_evidence['entities'], query_param, knowledge_graph_inst, aligned_timestamp_in_query, query_param.top_k,
+#                 temporal_hierarchy, query
+#             )
+#             additional_evidence['relations'] = additional_relations
+#         except Exception as e:
+#             logger.warning(f"Failed to get additional relations: {e}")
+    
+#     # Strategy 5: Get additional communities
+#     try:
+#         additional_communities = await _find_most_related_temporal_community_from_entities(
+#             query_param, community_reports, aligned_timestamp_in_query
+#         )
+#         # Filter out duplicates
+#         existing_community_ids = {c.get('id', '') for c in existing_evidence.get('communities', [])}
+#         new_communities = [c for c in additional_communities if c.get('id', '') not in existing_community_ids]
+#         additional_evidence['communities'] = new_communities
+#     except Exception as e:
+#         logger.warning(f"Failed to get additional communities: {e}")
+    
+#     # Strategy 6: Get additional text units
+#     if query_param.local_max_token_for_text_unit and additional_evidence['entities']:
+#         try:
+#             if aligned_timestamp_in_query:
+#                 additional_text_units = await _find_most_related_temporal_text_unit_from_entities(
+#                     additional_evidence['entities'], query_param, text_chunks_db, knowledge_graph_inst, aligned_timestamp_in_query
+#                 )
+#             else:
+#                 additional_text_units = await _find_most_related_text_unit_from_entities(
+#                     additional_evidence['entities'], query_param, text_chunks_db, knowledge_graph_inst,
+#                 )
+#             additional_evidence['text_units'] = additional_text_units
+#         except Exception as e:
+#             logger.warning(f"Failed to get additional text units: {e}")
+    
+#     logger.info(f"Supplemental retrieval added: {len(additional_evidence['entities'])} entities, {len(additional_evidence['relations'])} relations, {len(additional_evidence['communities'])} communities, {len(additional_evidence['text_units'])} text units")
+    
+#     return additional_evidence
 
 
 # Helper function: build local query context
@@ -2244,6 +2360,7 @@ async def _map_global_communities(
 
 
 # Main function: local query
+# Main function: local query
 async def local_query(
         query,
         knowledge_graph_inst: BaseGraphStorage,
@@ -2254,9 +2371,8 @@ async def local_query(
         temporal_hierarchy: dict[str, SingleTemporalSchema],
         query_param: QueryParam,
         global_config: dict,
-) -> str:
+) -> tuple[str, dict]:
     try:
-        use_model_func = global_config["best_model_func"]
         full_docs_db = global_config.get("full_docs")
         context, retrieval_details = await _build_local_query_context(
             query,
@@ -2270,26 +2386,17 @@ async def local_query(
             global_config,
             full_docs_db=full_docs_db,
         )
-        if query_param.only_need_context:
-            return context, retrieval_details  # Return tuple with 2 elements
-        if context is None:
-            return PROMPTS["fail_response"], {"entity": 0, "relation": 0, "community": 0}
-        sys_prompt_temp = PROMPTS["local_rag_response"]
-        sys_prompt = sys_prompt_temp.format(
-            context_data=context, response_type=query_param.response_type
-        )
-        logger.info(f"query: \n{query}")
-        logger.info(f"prompt: \n{sys_prompt}")
-        response = await use_model_func(
-            query,
-            system_prompt=sys_prompt,
-        )
-        logger.info(f"response: \n{response}")
-        return response, retrieval_details
+        
+        # 【EgoLife 核心改造】：强制拦截大模型，直接返回拼接好的生肉证据！
+        logger.info("🎬 [EgoLife RAG] Local Query Complete! Returning raw video chunks directly.")
+        if context is None or not context.strip():
+            return "No relevant video chunks found.", {"entity": 0, "relation": 0, "community": 0}
+            
+        return context, retrieval_details
+
     except Exception as e:
         logger.error(f"Error in local_query for query '{query}': {str(e)}")
-        return PROMPTS["fail_response"], {"entity": 0, "relation": 0, "community": 0}
-
+        return f"Error: {str(e)}", {"entity": 0, "relation": 0, "community": 0}
 
 # Main function: global query
 async def global_query(

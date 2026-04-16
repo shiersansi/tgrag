@@ -133,6 +133,21 @@ class EnhancedTemporalNormalizer:
         """
         expression = expression.strip().upper()
         original_expression = expression
+
+        # === [新增] WorldMM 专用通道 (插入在这里！) ===
+        # 拦截所有 "DAY" 开头的 ID，直接返回，不走后面的 try 逻辑
+        if expression.startswith("DAY") and ("_H" in expression or "DAY" in expression):
+            # 必须在文件头引入 TemporalGranularity (通常已有)
+            return TemporalNormalizationResult(
+                normalized_forms=[expression],
+                temporal_ranges=[],
+                granularity=TemporalGranularity.UNKNOWN, 
+                confidence=1.0,
+                original_expression=original_expression,
+                normalization_type="egolife_id",
+                additional_context={}
+            )
+        # === [新增结束] ===
         
         try:
             # Try range-based normalization first
@@ -703,3 +718,29 @@ def batch_normalize_expressions(expressions: List[str], reference_date: Optional
     """Convenience function for batch normalization"""
     normalizer = EnhancedTemporalNormalizer(reference_date)
     return [normalizer.normalize_temporal_expression(expr) for expr in expressions]
+
+# ======================================================================
+# --- 【新增】专为 EgoLife 视频数据定制的绝对时间解析器 ---
+# ======================================================================
+
+def parse_egolife_time(date_str: str, time_str: str) -> int:
+    try:
+        # 将 DAY1 解析为第 0 天，DAY2 为第 1 天
+        day = int(str(date_str).replace("DAY", "")) - 1
+    except:
+        day = 0
+        
+    try:
+        # 补齐 8 位，例如 '11094300'
+        # 格式规则：前2位是小时(11)，中间2位是分钟(09)，其后2位是秒(43)
+        t_str = str(time_str).zfill(8)
+        h = int(t_str[0:2])
+        m = int(t_str[2:4])
+        s = int(t_str[4:6])
+        
+        # 换算为全局绝对秒数 (1天 = 86400秒，1小时 = 3600秒)
+        total_seconds = day * 86400 + h * 3600 + m * 60 + s
+        return total_seconds
+    except Exception as e:
+        logger.error(f"EgoLife Time parse error for [{date_str}] [{time_str}]: {e}")
+        return 0

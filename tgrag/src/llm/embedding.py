@@ -42,7 +42,17 @@ async def openai_embedding(
         NumPy array of embeddings
     """
     client_manager = get_client_manager()
-    openai_client = client_manager.get_openai_client(api_key=api_key, base_url=base_url)
+    # =========================================================
+    # 🔴 [修改点] 关键一招：换掉获取客户端的方法
+    # =========================================================
+    
+    # [删除原代码]
+    # openai_client = client_manager.get_openai_client(api_key=api_key, base_url=base_url)
+    
+    # [替换为新代码] -> 调用我们在 client.py 里新写的专用方法
+    openai_client = client_manager.get_embedding_client()
+    
+    # =========================================================
     
     response = await openai_client.embeddings.create(
         model="text-embedding-3-small", input=texts, encoding_format="float"

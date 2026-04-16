@@ -1,0 +1,631 @@
+version: "0.1"
+kind: "retrieval_skill_bank"
+design_goal:
+  - "Treat a skill as a reusable retrieval policy, not a memory CRUD operation."
+  - "Make skill selection depend on evidence gaps, not only question surface forms."
+  - "Let each skill control query style, range policy, extraction schema, and stop criteria."
+
+shared_runtime_contract:
+  selector_inputs:
+    - "question"
+    - "options"
+    - "blackboard_state"
+    - "past_searches"
+    - "current_anchor_time"
+    - "retrieval_failures"
+  executor_outputs:
+    - "search_plan"
+    - "extraction_focus"
+    - "evidence_cards"
+    - "skill_status"
+  status_values:
+    - "success"
+    - "partial"
+    - "fail"
+
+evidence_schemas:
+  event_card:
+    required_fields:
+      - "event"
+      - "actors"
+      - "objects"
+      - "location"
+      - "time_anchor"
+      - "temporal_relation"
+    blackboard_write_policy:
+      - "Keep concrete actions and explicit participants."
+      - "Keep local object and location clues."
+      - "Do not summarize away temporal markers."
+
+  relation_card:
+    required_fields:
+      - "subject"
+      - "relation"
+      - "object"
+      - "evidence_span"
+      - "time_anchor"
+    blackboard_write_policy:
+      - "Preserve who did what to whom."
+      - "Preserve helper, owner, speaker, and recipient roles."
+      - "Mark uncertainty when relation is implied rather than explicit."
+
+  state_chain_card:
+    required_fields:
+      - "object"
+      - "state_before"
+      - "transition_event"
+      - "state_after"
+      - "location_before"
+      - "location_after"
+      - "time_anchor"
+    blackboard_write_policy:
+      - "Store object state transitions as a chain."
+      - "Prefer explicit before and after states over generic summaries."
+
+  timeline_compare_card:
+    required_fields:
+      - "candidate"
+      - "supporting_event"
+      - "time_anchor"
+      - "relative_order"
+      - "compared_against"
+      - "is_eliminated"
+    blackboard_write_policy:
+      - "Write one card per candidate occurrence."
+      - "Make elimination decisions explicit."
+      - "Do not collapse multiple occurrences into one line."
+
+  topic_summary_card:
+    required_fields:
+      - "main_topic"
+      - "subtopics"
+      - "core_claim"
+      - "supporting_segments"
+      - "contrasting_segments"
+    blackboard_write_policy:
+      - "Preserve argument structure and narrative arc."
+      - "Keep contrasts, counterclaims, and explanatory transitions."
+      - "Avoid reducing the video to one local event."
+
+  causal_card:
+    required_fields:
+      - "event"
+      - "claimed_cause"
+      - "supporting_evidence"
+      - "alternative_explanations"
+      - "time_anchor"
+    blackboard_write_policy:
+      - "Separate cause from nearby action."
+      - "Keep refusal, preference, constraint, and explanation cues."
+
+skills:
+  - name: "coverage_scan"
+    category: "coverage"
+    description: "Build initial global coverage when the blackboard is empty or badly underexplored."
+    purpose: "Discover the main topic, major entities, major event blocks, and broad narrative structure."
+    when_to_use:
+      - "Blackboard is empty or nearly empty."
+      - "Question needs broad context, main idea, title, topic, or statement verification."
+      - "Repeated local searches have failed because no stable anchor was found."
+    avoid_when:
+      - "A reliable local anchor already exists and the uncertainty is clearly local."
+    query_strategy:
+      style: "broad_dense_keywords"
+      focus:
+        - "question topic words"
+        - "option entities"
+        - "major event nouns"
+        - "major action verbs"
+      expansion_rules:
+        - "Add high-level domain words, not only option words."
+        - "Prefer broad topic words over narrow local details."
+      anti_patterns:
+        - "Do not repeat the same generic query if blackboard stays empty."
+        - "Do not overfit to one answer option."
+    range_strategy:
+      mode: "global"
+      default_window: "full_available_timeline"
+      preferred_scales:
+        - "coarse"
+        - "medium"
+      fallback:
+        - "If coarse retrieval is empty, retry with alternative topic wording, not the same query."
+    retrieval_targets:
+      - "episodic_chunks"
+      - "multi_scale_overview"
+    evidence_schema: "topic_summary_card"
+    success_criteria:
+      - "At least one broad narrative thread is visible on the blackboard."
+      - "At least two supporting segments for the main topic are found."
+    handoff:
+      on_success:
+        - "topic_synthesis"
+        - "anchor_event_localization"
+        - "statement_verification_probe"
+      on_fail:
+        - "candidate_harvest"
+
+  - name: "candidate_harvest"
+    category: "coverage"
+    description: "Collect multiple plausible candidate events or candidate segments before deciding which one matters."
+    purpose: "Avoid premature commitment when several options or event occurrences may fit."
+    when_to_use:
+      - "Question asks first, last, before, after, which statement, or best title."
+      - "Several options look semantically similar."
+      - "A single local event is not enough to answer."
+    avoid_when:
+      - "One option is already strongly grounded and no global comparison is required."
+    query_strategy:
+      style: "candidate_expansion"
+      focus:
+        - "candidate option terms"
+        - "event nouns"
+        - "comparison verbs"
+      expansion_rules:
+        - "Generate search terms for all plausible candidates."
+        - "Prefer recall over precision in the first pass."
+    range_strategy:
+      mode: "global_then_group"
+      preferred_scales:
+        - "coarse"
+        - "medium"
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+    evidence_schema: "timeline_compare_card"
+    success_criteria:
+      - "At least two candidate-supported event groups are found."
+      - "Blackboard contains candidate-separated evidence cards."
+    handoff:
+      on_success:
+        - "temporal_comparison"
+        - "counterevidence_probe"
+      on_fail:
+        - "coverage_scan"
+
+  - name: "anchor_event_localization"
+    category: "anchor"
+    description: "Locate the key event window that the question depends on."
+    purpose: "Find a stable local anchor before trying to answer a local question."
+    when_to_use:
+      - "Question depends on a concrete moment or action."
+      - "No reliable event window has been found yet."
+      - "Questions of who, where, before, after, first, or last around a local action."
+    avoid_when:
+      - "The question is mainly about video-wide theme or argument."
+    query_strategy:
+      style: "event_centric"
+      focus:
+        - "main action"
+        - "key object"
+        - "candidate actor names"
+      expansion_rules:
+        - "Prefer action and object terms over abstract reasoning terms."
+        - "Add near-synonyms for the core action."
+      anti_patterns:
+        - "Do not directly search for the final answer option unless the event is already anchored."
+    range_strategy:
+      mode: "global_to_local"
+      preferred_scales:
+        - "medium"
+        - "fine"
+      refinement_rule:
+        - "If one candidate window appears repeatedly, narrow around it."
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+    evidence_schema: "event_card"
+    success_criteria:
+      - "A concrete event window can be named and revisited."
+      - "At least one option is tied to an explicit local event."
+    handoff:
+      on_success:
+        - "anchor_time_window_refinement"
+        - "bridge_relation_recovery"
+        - "object_state_tracking"
+      on_fail:
+        - "coverage_scan"
+
+  - name: "anchor_time_window_refinement"
+    category: "anchor"
+    description: "Shrink from a broad or medium window to the smallest reliable local window."
+    purpose: "Reduce distractors after an anchor has been found."
+    when_to_use:
+      - "A candidate event window already exists."
+      - "The remaining uncertainty is local."
+      - "The question depends on order, object placement, or nearby interaction."
+    avoid_when:
+      - "No reliable anchor exists."
+      - "Broad context is still necessary."
+    query_strategy:
+      style: "local_disambiguation"
+      focus:
+        - "local actor clues"
+        - "local object clues"
+        - "nearby state changes"
+    range_strategy:
+      mode: "local"
+      preferred_scales:
+        - "fine"
+      refinement_rule:
+        - "Use the smallest scale that still preserves the anchor event."
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+    evidence_schema: "event_card"
+    success_criteria:
+      - "The local window excludes most irrelevant surrounding events."
+      - "The target interaction remains visible after narrowing."
+    handoff:
+      on_success:
+        - "bridge_relation_recovery"
+        - "entity_attribution"
+        - "object_state_tracking"
+      on_fail:
+        - "anchor_event_localization"
+
+  - name: "bridge_relation_recovery"
+    category: "bridge"
+    description: "Recover the missing relation that connects the question to the answer."
+    purpose: "Find helper relations, ownership, dialogue attribution, role links, or interaction links."
+    when_to_use:
+      - "The event is already found, but the answer still depends on a missing relation."
+      - "Questions such as who helped whom, who said what, who joined whom, or what object belongs to whom."
+    avoid_when:
+      - "The main missing piece is global coverage."
+    query_strategy:
+      style: "relation_centric"
+      focus:
+        - "subject"
+        - "relation verb"
+        - "object"
+        - "co-occurring entity names"
+      expansion_rules:
+        - "Add helper verbs such as help, give, bring, arrange, join, tell, ask, hand, place."
+        - "Prefer explicit interaction words over topic words."
+    range_strategy:
+      mode: "stay_local"
+      preferred_scales:
+        - "fine"
+        - "medium"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "entity_neighbors"
+    evidence_schema: "relation_card"
+    success_criteria:
+      - "A concrete subject-relation-object triple is grounded."
+      - "At least one competing candidate can be eliminated."
+    handoff:
+      on_success:
+        - "entity_attribution"
+        - "decision_finalization"
+      on_fail:
+        - "anchor_time_window_refinement"
+        - "counterevidence_probe"
+
+  - name: "entity_attribution"
+    category: "bridge"
+    description: "Disambiguate which person or entity performed the target action."
+    purpose: "Resolve who-questions by separating participation from direct responsibility."
+    when_to_use:
+      - "Question asks who."
+      - "Several entities co-occur in the same local scene."
+      - "The blackboard shows presence but not direct role assignment."
+    avoid_when:
+      - "The issue is object state, not actor identity."
+    query_strategy:
+      style: "actor_role_disambiguation"
+      focus:
+        - "actor verbs"
+        - "role words"
+        - "co-action phrases"
+      expansion_rules:
+        - "Search for direct action verbs rather than mere presence terms."
+        - "Search for co-reference and dialogue cues when actor labels are ambiguous."
+    range_strategy:
+      mode: "local"
+      preferred_scales:
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "entity_neighbors"
+    evidence_schema: "relation_card"
+    success_criteria:
+      - "One entity is explicitly tied to the target action."
+      - "Other nearby entities can be marked as observers, helpers, or irrelevant."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "bridge_relation_recovery"
+
+  - name: "object_state_tracking"
+    category: "bridge"
+    description: "Track where an object was, what state it was in, and how it changed."
+    purpose: "Answer before and after questions about objects, locations, or possession."
+    when_to_use:
+      - "Question asks where an object was before or after an event."
+      - "Question asks what someone had in hand."
+      - "The evidence requires a state transition chain."
+    avoid_when:
+      - "The question is primarily about discussion topic or argument."
+    query_strategy:
+      style: "state_transition"
+      focus:
+        - "object name"
+        - "carry or place verbs"
+        - "pickup or drop verbs"
+        - "location nouns"
+      expansion_rules:
+        - "Add before, after, place, take, bring, put, hold, leave, pick up."
+        - "Preserve the object identity across adjacent windows."
+    range_strategy:
+      mode: "local_chain"
+      preferred_scales:
+        - "fine"
+        - "medium"
+      refinement_rule:
+        - "Expand slightly backward and forward from the anchor event to recover state transitions."
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+    evidence_schema: "state_chain_card"
+    success_criteria:
+      - "A before and after chain is visible."
+      - "The object's location or possession is grounded across the transition."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "anchor_time_window_refinement"
+        - "bridge_relation_recovery"
+
+  - name: "causal_explanation_probe"
+    category: "bridge"
+    description: "Find explicit or strongly grounded reasons behind an action or preference."
+    purpose: "Answer why-questions without confusing nearby actions for causes."
+    when_to_use:
+      - "Question asks why."
+      - "A behavior is visible but its reason is missing."
+      - "The likely answer depends on a preference, refusal, constraint, or explanation."
+    avoid_when:
+      - "The missing piece is not causal."
+    query_strategy:
+      style: "cause_centric"
+      focus:
+        - "because"
+        - "reason"
+        - "want"
+        - "avoid"
+        - "decide"
+        - "cannot"
+        - "prefer"
+      expansion_rules:
+        - "Search both the action and the explanation words."
+        - "Search nearby dialogue or commentary in the same event block."
+    range_strategy:
+      mode: "local_plus_context"
+      preferred_scales:
+        - "medium"
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+    evidence_schema: "causal_card"
+    success_criteria:
+      - "At least one explicit or tightly grounded cause is recovered."
+      - "Alternative causes can be rejected or marked weak."
+    handoff:
+      on_success:
+        - "counterevidence_probe"
+        - "decision_finalization"
+      on_fail:
+        - "coverage_scan"
+
+  - name: "temporal_comparison"
+    category: "comparison"
+    description: "Compare candidate events across time to answer first, last, before, after, earliest, or latest."
+    purpose: "Prevent premature answers based on one locally relevant event."
+    when_to_use:
+      - "Question includes first, last, before, after, earliest, latest, most recent."
+      - "Multiple candidate occurrences are already on the blackboard."
+    avoid_when:
+      - "No candidate events have been collected yet."
+    query_strategy:
+      style: "comparison_driven"
+      focus:
+        - "candidate event terms"
+        - "time markers"
+        - "event variants"
+      expansion_rules:
+        - "Search for multiple occurrences, not one best hit."
+        - "Use variant phrasings of the same event."
+    range_strategy:
+      mode: "global_compare_then_local_confirm"
+      preferred_scales:
+        - "coarse"
+        - "medium"
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "temporal_neighbors"
+      - "candidate_occurrence_sets"
+    evidence_schema: "timeline_compare_card"
+    success_criteria:
+      - "Each viable candidate has a time anchor."
+      - "Relative order is explicit enough to eliminate all but one answer."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "candidate_harvest"
+        - "counterevidence_probe"
+
+  - name: "topic_synthesis"
+    category: "decision"
+    description: "Synthesize broad evidence into a main idea, title, or core claim."
+    purpose: "Answer global-theme questions without over-relying on one local segment."
+    when_to_use:
+      - "Question asks main idea, best title, or overall topic."
+      - "Broad evidence is already present on the blackboard."
+    avoid_when:
+      - "The question is about a local event fact."
+    query_strategy:
+      style: "no_new_search_preferred"
+      focus:
+        - "main narrative thread"
+        - "repeated claims"
+        - "contrast structure"
+        - "opening and closing segments"
+    range_strategy:
+      mode: "blackboard_only_or_broad_refresh"
+      preferred_scales:
+        - "coarse"
+        - "medium"
+    retrieval_targets:
+      - "blackboard_evidence"
+      - "optional_broad_refresh"
+    evidence_schema: "topic_summary_card"
+    success_criteria:
+      - "A single central topic or claim dominates the supporting evidence."
+      - "Competing themes are weaker or narrower."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "coverage_scan"
+
+  - name: "statement_verification_probe"
+    category: "decision"
+    description: "Verify each candidate statement separately and collect counterevidence."
+    purpose: "Handle which statement is incorrect or which claim is best supported."
+    when_to_use:
+      - "Question explicitly asks which statement is incorrect or correct."
+      - "Options are long claims rather than short entities."
+    avoid_when:
+      - "Options are simple local actors or objects."
+    query_strategy:
+      style: "option_decomposition"
+      focus:
+        - "claim units"
+        - "named entities"
+        - "time qualifiers"
+        - "negation or exception terms"
+      expansion_rules:
+        - "Break each option into smaller factual units."
+        - "Search both support and contradiction for each unit."
+    range_strategy:
+      mode: "global_or_candidate_local"
+      preferred_scales:
+        - "coarse"
+        - "medium"
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "candidate_occurrence_sets"
+    evidence_schema: "timeline_compare_card"
+    success_criteria:
+      - "At least one option is contradicted or clearly weaker than the others."
+      - "Support and contradiction are explicit on the blackboard."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "coverage_scan"
+        - "counterevidence_probe"
+
+  - name: "counterevidence_probe"
+    category: "decision"
+    description: "Actively search for evidence that could refute the current leading answer."
+    purpose: "Reduce false confidence and repeated same-direction searches."
+    when_to_use:
+      - "One option seems likely but not fully secure."
+      - "The agent has repeated similar supportive searches."
+      - "Global comparison or contradiction checking is still missing."
+    avoid_when:
+      - "The blackboard is empty and no candidate exists yet."
+    query_strategy:
+      style: "adversarial_check"
+      focus:
+        - "alternative candidates"
+        - "contradictory time windows"
+        - "negation and exclusion clues"
+      expansion_rules:
+        - "Search for evidence against the current best option."
+        - "Search for later or earlier competing occurrences."
+    range_strategy:
+      mode: "compare_against_competitors"
+      preferred_scales:
+        - "medium"
+        - "fine"
+    retrieval_targets:
+      - "episodic_chunks"
+      - "candidate_occurrence_sets"
+    evidence_schema: "timeline_compare_card"
+    success_criteria:
+      - "Current leading option survives contradiction search."
+      - "Or a stronger alternative replaces it."
+    handoff:
+      on_success:
+        - "decision_finalization"
+      on_fail:
+        - "candidate_harvest"
+        - "temporal_comparison"
+
+  - name: "decision_finalization"
+    category: "decision"
+    description: "Decide whether the current evidence is sufficient to stop and answer."
+    purpose: "Prevent both premature finish and endless repeated retrieval."
+    when_to_use:
+      - "A likely answer has emerged."
+      - "The current skill reports success."
+    avoid_when:
+      - "No discriminative evidence exists."
+    query_strategy:
+      style: "none"
+      focus:
+        - "current blackboard consistency"
+        - "remaining unresolved gaps"
+    range_strategy:
+      mode: "blackboard_only"
+      preferred_scales: []
+    retrieval_targets:
+      - "blackboard_evidence"
+    evidence_schema: "event_card"
+    success_criteria:
+      - "One option is positively supported."
+      - "Competing options are eliminated or clearly weaker."
+      - "No mandatory global or local comparison is still missing."
+    handoff:
+      on_success:
+        - "finish"
+      on_fail:
+        - "counterevidence_probe"
+        - "coverage_scan"
+
+recommended_seed_banks:
+  egolife_v1:
+    - "anchor_event_localization"
+    - "anchor_time_window_refinement"
+    - "bridge_relation_recovery"
+    - "entity_attribution"
+    - "object_state_tracking"
+    - "causal_explanation_probe"
+    - "temporal_comparison"
+    - "decision_finalization"
+
+  videomme_v1:
+    - "coverage_scan"
+    - "candidate_harvest"
+    - "anchor_event_localization"
+    - "topic_synthesis"
+    - "statement_verification_probe"
+    - "temporal_comparison"
+    - "counterevidence_probe"
+    - "decision_finalization"
+
+notes:
+  - "This bank is intentionally policy-centric. It does not yet encode visual-only skills."
+  - "Visual skills can be added later as parallel retrieval skills, not as a separate planner."
+  - "The selector can start as prompt-based routing before moving to a learned controller."

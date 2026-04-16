@@ -8,14 +8,16 @@ building:
   # Corpus and data paths
   corpus_path: "./ECT_data/"
   working_dir: "./graph_output"  # If null, auto-generated from corpus, model, and datetime
-
   # Model configuration
   baseline: "temporalrag"  # Only temporalrag is currently supported
-  provider: "gemini"  # LLM provider: openai, azure, bedrock, gemini, ollama
-  model: "gemini-2.5-flash-lite"
+  # provider: "gemini"  # LLM provider: openai, azure, bedrock, gemini, ollama
+  # model: "gemini-2.5-flash-lite"
+  provider: "openai"
+  model: "Qwen3-VL-32B-Instruct"
+  embedding_provider: "openai"
   
   # Embedding configuration
-  embedding_provider: "openai"  # Embedding provider: openai, azure, bedrock (defaults to provider if not specified)
+  # embedding_provider: "openai"  # Embedding provider: openai, azure, bedrock (defaults to provider if not specified)
 
   # Chunking parameters
   chunk_size: 1200  # Max token size per chunk
@@ -39,16 +41,17 @@ building:
 querying:
   # Data and model paths
   corpus_path: "./ECT_data/old"
-  working_dir: "./graph_output"  # Path of graph to be loaded
-  provider: "gemini"  # LLM provider: openai, azure, bedrock, gemini, ollama (auto-detected from model if not specified)
-  model: "gemini-2.5-flash"  # Gemini model name 
-
+  working_dir: "./graph_output002"  # Path of graph to be loaded
+  # provider: "gemini"  # LLM provider: openai, azure, bedrock, gemini, ollama (auto-detected from model if not specified)
+  # model: "gemini-2.5-flash"  # Gemini model name 
+  provider: "openai"
+  model: "Qwen3-VL-32B-Instruct"
   # Query mode
   mode: "local"  # Query mode: "local", "global"
 
   # Baseline and evaluation
   baseline: "temporalrag"  # temporalrag or groundtruth
-  evaluation_mode: "global"  # local or global query evaluation set
+  evaluation_mode: "local"  # local or global query evaluation set
   num_questions: null  # Number of questions to test (if not specified, uses all questions)
 
   # Output configuration

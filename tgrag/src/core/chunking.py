@@ -275,68 +275,103 @@ def get_chunks(
     **chunk_func_params: Any
 ) -> Dict[str, Dict[str, Any]]:
     """
-    Process documents and convert them into chunks.
-    
-    This function takes a dictionary of documents, encodes them using tiktoken,
-    applies the specified chunking function, and returns a dictionary of chunks
-    keyed by their MD5 hash IDs.
-    
-    Args:
-        new_doc_dicts: Dictionary mapping doc_id to dict with 'doc' and optional 'title' keys
-        chunk_func: Chunking function to use (default: chunking_by_token_size)
-        **chunk_func_params: Additional parameters to pass to chunk_func
-        
-    Returns:
-        Dictionary mapping chunk_id (MD5 hash) to chunk data
-        
-    Example:
-        >>> docs = {
-        ...     "doc1": {"doc": "This is a document.", "title": "Title"}
-        ... }
-        >>> chunks = get_chunks(docs, max_token_size=100)
+    【完全重写】专为 EgoLife 视频数据定制的透传切块器。
+    不进行任何 Token 截断，直接将输入的整段 JSON 文本作为一个完整的 Chunk。
     """
     if not new_doc_dicts:
         return {}
     
     inserting_chunks = {}
-    new_docs_list = list(new_doc_dicts.items())
-    doc_contents = [new_doc[1]['doc'] for new_doc in new_docs_list]
     
-    # Check if titles are present
-    has_titles = new_docs_list[0][1].get('title', '')
-    if has_titles:
-        doc_titles = [new_doc[1].get('title', '') for new_doc in new_docs_list]
-    else:
-        doc_titles = None
-
-    doc_keys = [new_doc[0] for new_doc in new_docs_list]
-
-    # Use gpt-4o encoding by default (can be made configurable)
-    ENCODER = tiktoken.encoding_for_model("gpt-4o")
-    content_tokens = ENCODER.encode_batch(doc_contents, num_threads=16)
-    
-    if doc_titles:
-        titles_with_separator = [title + "\n" if title else "" for title in doc_titles]
-        title_tokens = ENCODER.encode_batch(titles_with_separator, num_threads=16)
-        chunks = chunk_func(
-            content_tokens,
-            title_tokens_list=title_tokens,
-            doc_keys=doc_keys,
-            tiktoken_model=ENCODER,
-            **chunk_func_params
-        )
-    else:
-        chunks = chunk_func(
-            content_tokens,
-            doc_keys=doc_keys,
-            tiktoken_model=ENCODER,
-            **chunk_func_params
-        )
-
-    # Create dictionary keyed by MD5 hash of content
-    for chunk in chunks:
-        chunk_id = compute_mdhash_id(chunk["content"], prefix="chunk-")
-        inserting_chunks[chunk_id] = chunk
+    for doc_id, doc_data in new_doc_dicts.items():
+        # 每个传入的 JSON 视频段，直接映射为 1 个独一无二的 chunk
+        chunk_id = f"{doc_id}_chunk_0"
+        
+        # 提取我们在 temporal_graphrag.py 中封装好的文本内容
+        content = doc_data.get("content", doc_data.get("doc", ""))
+        
+        inserting_chunks[chunk_id] = {
+            "tokens": len(content) // 4,  # 粗略估算 tokens，彻底省去 tiktoken 编码的巨大算力消耗
+            "content": content,
+            "full_doc_id": doc_id,
+            "chunk_order_index": 0,
+            
+            # --- 最核心的透传部分：保证 EgoLife 元数据安全抵达建图层 ---
+            "date": doc_data.get("date", "DAY1"),
+            "start_time": doc_data.get("start_time", "00000000"),
+            "end_time": doc_data.get("end_time", "00000000"),
+            "raw_text": doc_data.get("raw_text", content)
+        }
 
     return inserting_chunks
+# def get_chunks(
+#     new_doc_dicts: Dict[str, Dict[str, str]],
+#     chunk_func: Callable = chunking_by_token_size,
+#     **chunk_func_params: Any
+# ) -> Dict[str, Dict[str, Any]]:
+#     """
+#     Process documents and convert them into chunks.
+    
+#     This function takes a dictionary of documents, encodes them using tiktoken,
+#     applies the specified chunking function, and returns a dictionary of chunks
+#     keyed by their MD5 hash IDs.
+    
+#     Args:
+#         new_doc_dicts: Dictionary mapping doc_id to dict with 'doc' and optional 'title' keys
+#         chunk_func: Chunking function to use (default: chunking_by_token_size)
+#         **chunk_func_params: Additional parameters to pass to chunk_func
+        
+#     Returns:
+#         Dictionary mapping chunk_id (MD5 hash) to chunk data
+        
+#     Example:
+#         >>> docs = {
+#         ...     "doc1": {"doc": "This is a document.", "title": "Title"}
+#         ... }
+#         >>> chunks = get_chunks(docs, max_token_size=100)
+#     """
+#     if not new_doc_dicts:
+#         return {}
+    
+#     inserting_chunks = {}
+#     new_docs_list = list(new_doc_dicts.items())
+#     doc_contents = [new_doc[1]['doc'] for new_doc in new_docs_list]
+    
+#     # Check if titles are present
+#     has_titles = new_docs_list[0][1].get('title', '')
+#     if has_titles:
+#         doc_titles = [new_doc[1].get('title', '') for new_doc in new_docs_list]
+#     else:
+#         doc_titles = None
+
+#     doc_keys = [new_doc[0] for new_doc in new_docs_list]
+
+#     # Use gpt-4o encoding by default (can be made configurable)
+#     ENCODER = tiktoken.encoding_for_model("gpt-4o")
+#     content_tokens = ENCODER.encode_batch(doc_contents, num_threads=16)
+    
+#     if doc_titles:
+#         titles_with_separator = [title + "\n" if title else "" for title in doc_titles]
+#         title_tokens = ENCODER.encode_batch(titles_with_separator, num_threads=16)
+#         chunks = chunk_func(
+#             content_tokens,
+#             title_tokens_list=title_tokens,
+#             doc_keys=doc_keys,
+#             tiktoken_model=ENCODER,
+#             **chunk_func_params
+#         )
+#     else:
+#         chunks = chunk_func(
+#             content_tokens,
+#             doc_keys=doc_keys,
+#             tiktoken_model=ENCODER,
+#             **chunk_func_params
+#         )
+
+#     # Create dictionary keyed by MD5 hash of content
+#     for chunk in chunks:
+#         chunk_id = compute_mdhash_id(chunk["content"], prefix="chunk-")
+#         inserting_chunks[chunk_id] = chunk
+
+#     return inserting_chunks
 

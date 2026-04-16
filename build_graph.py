@@ -198,6 +198,107 @@ def load_documents_from_txt_directory(txt_dir: Path) -> List[Dict]:
     print(f"✅ Loaded {len(documents)} documents from {len(text_files)} text files")
     return documents
 
+# === [新增] WorldMM 专用加载器 ===
+# def load_documents_from_json_list(json_path: Path) -> List[Dict]:
+#     """
+#     加载 WorldMM 转换好的 JSON 列表文件。
+#     """
+#     if not json_path.exists():
+#         raise FileNotFoundError(f"JSON file not found: {json_path}")
+    
+#     try:
+#         with open(json_path, 'r', encoding='utf-8') as f:
+#             data = json.load(f)
+        
+#         if not isinstance(data, list):
+#             raise ValueError(f"JSON content must be a list, got {type(data)}")
+            
+#         print(f"✅ [WorldMM] Successfully loaded {len(data)} memory chunks from {json_path.name}")
+#         return data
+#     except Exception as e:
+#         raise RuntimeError(f"Error loading JSON list: {e}")
+# # =================================
+
+def load_documents_from_egolife_json(json_path: Path) -> List[Dict]:
+    """
+    专门用于加载 EgoLife 视频片段的 JSON/JSONL 数据
+    """
+    if not json_path.exists():
+        raise FileNotFoundError(f"JSON file not found: {json_path}")
+    
+    documents = []
+    try:
+        with open(json_path, 'r', encoding='utf-8') as f:
+            try:
+                # 尝试作为标准的 JSON 数组解析 (像你提供的格式)
+                data = json.load(f)
+                if isinstance(data, list):
+                    documents = data
+                else:
+                    documents = [data]
+            except json.JSONDecodeError:
+                # 如果失败，尝试作为 JSONL (每行一个 JSON) 解析
+                f.seek(0)
+                for line in f:
+                    if line.strip():
+                        documents.append(json.loads(line))
+        print(f"🎬 成功加载 {len(documents)} 个 EgoLife 视频片段")
+        return documents
+    except Exception as e:
+        raise RuntimeError(f"Error loading EgoLife JSON: {e}")
+
+# def prepare_documents_for_insertion(documents: List[Dict]) -> List[Dict]:
+#     """
+#     Convert documents to the format expected by TemporalGraphRAG.insert().
+#     Automatically detects the document format and processes accordingly.
+    
+#     Args:
+#         documents: List of documents (either from corpus or txt files)
+        
+#     Returns:
+#         List of documents in format {"title": str, "doc": str}
+#     """
+#     if not documents:
+#         return []
+    
+#     # Auto-detect format: check if first document has 'title' and 'doc' keys (text format)
+#     # or 'cleaned_content'/'raw_content' keys (corpus format)
+#     first_doc = documents[0]
+#     is_corpus_format = 'cleaned_content' in first_doc or 'raw_content' in first_doc
+    
+#     if not is_corpus_format:
+#         # Already in the correct format (from txt files)
+#         # Just validate and return
+#         for doc in documents:
+#             if 'title' not in doc or 'doc' not in doc:
+#                 raise ValueError(f"Document missing required keys 'title' or 'doc': {list(doc.keys())}")
+#         return documents
+    
+#     # Process corpus format documents
+#     prepared_docs = []
+#     for doc in documents:
+#         content = doc.get('cleaned_content', doc.get('raw_content', ''))
+#         if not content:
+#             print(f"⚠️  Warning: Document {doc.get('company_name', 'Unknown')} has no content, skipping")
+#             continue
+        
+#         # Create a descriptive title
+#         company = doc.get('company_name', 'Unknown')
+#         year = doc.get('year', '')
+#         quarter = doc.get('quarter', '')
+#         if year and quarter:
+#             title = f"{company} {year} Q{quarter.upper()}"
+#         elif year:
+#             title = f"{company} {year}"
+#         else:
+#             title = company
+        
+#         prepared_docs.append({
+#             'title': title,
+#             'doc': content
+#         })
+    
+#     return prepared_docs
 
 def prepare_documents_for_insertion(documents: List[Dict]) -> List[Dict]:
     """
@@ -216,25 +317,39 @@ def prepare_documents_for_insertion(documents: List[Dict]) -> List[Dict]:
     # Auto-detect format: check if first document has 'title' and 'doc' keys (text format)
     # or 'cleaned_content'/'raw_content' keys (corpus format)
     first_doc = documents[0]
-    is_corpus_format = 'cleaned_content' in first_doc or 'raw_content' in first_doc
     
+    # 【新增逻辑】：判断是不是你的 EgoLife 视频数据
+    is_egolife_format = 'text' in first_doc and 'start_time' in first_doc
+    if is_egolife_format:
+        prepared_docs = []
+        for doc in documents:
+            content = doc.get('text', '').strip()
+            if not content:
+                continue
+            # 把你的字段全部打包透传，并伪造一个 title 和 doc 骗过旧系统
+            prepared_docs.append({
+                'title': f"Video_{doc.get('date', 'DAY1')}_{doc.get('start_time', '00000000')}",
+                'doc': content,       # 兼容旧系统的必填字段
+                'text': content,      # 保留你的原始字段
+                'date': doc.get('date', 'DAY1'),
+                'start_time': str(doc.get('start_time', '00000000')),
+                'end_time': str(doc.get('end_time', '00000000'))
+            })
+        return prepared_docs
+
+    # --- 以下保留原本的处理逻辑 ---
+    is_corpus_format = 'cleaned_content' in first_doc or 'raw_content' in first_doc
     if not is_corpus_format:
-        # Already in the correct format (from txt files)
-        # Just validate and return
         for doc in documents:
             if 'title' not in doc or 'doc' not in doc:
                 raise ValueError(f"Document missing required keys 'title' or 'doc': {list(doc.keys())}")
         return documents
     
-    # Process corpus format documents
     prepared_docs = []
     for doc in documents:
         content = doc.get('cleaned_content', doc.get('raw_content', ''))
         if not content:
-            print(f"⚠️  Warning: Document {doc.get('company_name', 'Unknown')} has no content, skipping")
             continue
-        
-        # Create a descriptive title
         company = doc.get('company_name', 'Unknown')
         year = doc.get('year', '')
         quarter = doc.get('quarter', '')
@@ -244,12 +359,7 @@ def prepare_documents_for_insertion(documents: List[Dict]) -> List[Dict]:
             title = f"{company} {year}"
         else:
             title = company
-        
-        prepared_docs.append({
-            'title': title,
-            'doc': content
-        })
-    
+        prepared_docs.append({'title': title, 'doc': content})
     return prepared_docs
 
 
@@ -304,6 +414,14 @@ def main():
     override_config = {}
     if args.corpus_path:
         override_config['corpus_path'] = args.corpus_path
+    # === [关键修改] WorldMM 强制不切分 ===
+    # 如果命令行没有指定 chunk_size，我们默认给一个极大值 (10000)
+    # if args.chunk_size:
+    #     override_config['chunk_size'] = args.chunk_size
+    # else:
+    #     # 强制设置很大的 token size，防止系统再次切分我们的 30s 视频片段
+    #     override_config['chunk_token_size'] = 10000 
+    # ====================================
     if args.chunk_size:
         override_config['chunk_size'] = args.chunk_size
     if args.chunk_overlap:
@@ -350,7 +468,11 @@ def main():
     # Detect input type and load accordingly
     try:
         if corpus_path.is_file():
-            if corpus_path.suffix == '.gz' or corpus_path.suffixes[-2:] == ['.jsonl', '.gz']:
+            # === [新增] WorldMM JSON 支持 ===
+            if corpus_path.suffix.lower() == '.json':
+                print(f"🎬 Loading from EgoLife JSON file: {corpus_path}")
+                documents = load_documents_from_egolife_json(corpus_path)
+            elif corpus_path.suffix == '.gz' or corpus_path.suffixes[-2:] == ['.jsonl', '.gz']:
                 # JSONL.gz corpus file (e.g., ECT-QA)
                 print(f"📚 Loading from corpus file: {corpus_path}")
                 documents = load_documents_from_corpus(corpus_path, args.num_docs)

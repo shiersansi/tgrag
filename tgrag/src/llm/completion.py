@@ -63,7 +63,7 @@ async def openai_complete_if_cache(
     
     # Make API call
     response = await openai_client.chat.completions.create(
-        model=model, messages=messages, timeout=120.0, **kwargs
+        model=model, messages=messages, timeout=300.0, **kwargs
     )
     
     response_text = response.choices[0].message.content
@@ -515,4 +515,3 @@ def create_provider_complete_function(
     
     provider_complete.__name__ = f"{provider}_{model}_complete"
     return provider_complete
-

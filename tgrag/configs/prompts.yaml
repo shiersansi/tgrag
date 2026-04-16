@@ -13,37 +13,26 @@ defaults:
   
   # Default entity types for extraction
   entity_types:
-    - "financial concept"
-    - "business segment"
-    - "event"
-    - "company"
     - "person"
-    - "product"
+    - "object"
     - "location"
-    - "organization"
+    - "action"
+    - "event"
+    - "emotion"    
+    - "plan"
   
-  # Temporal hierarchy configuration
+# [修改] 定义 EgoLife 的时间层级（从大到小）
   temporal_hierarchy:
-    - "year"
-    - "quarter"
-    - "month"
-    - "date"
-  
+    - "hour"
+    - "minute"
+    - "timestamp"
+
+  # [修改] 定义层级深度（数字越大越微观）
   temporal_hierarchy_level:
-    year: 0
-    quarter: 1
-    month: 2
-    week: 2
-    season: 2
-    date: 3
-    UNKNOWN: 3
-  
-  timestamp_format:
-    year: "YYYY"
-    quarter: "YYYY-QN"
-    month: "YYYY-MM"
-    date: "YYYY-MM-DD"
-  
+    hour: 0
+    minute: 1
+    timestamp: 2
+    UNKNOWN: 2
   # Text separators for chunking
   text_separator:
     - "\n\n"
@@ -136,124 +125,164 @@ entity_extraction:
     Output:
 
   # Temporal entity extraction (new version - preferred)
+  # temporal_entity_extraction_new: |
+  #   -Goal-
+  #   Analyze an egocentric (first-person) video summary paragraph to extract entities and their spatial/action relationships.
+  #   The extraction must capture both (a) active interactions/actions and (b) static scene context (prominent objects and their spatial states).
+  #   You act as a structured data parser and MUST strictly follow the output format.
+
+  #   -CRITICAL INSTRUCTION-
+  #   Output ONLY the records in the specified tuple format, separated by {record_delimiter}, and end with {completion_delimiter}.
+  #   Do NOT output any extra commentary, headers, markdown, or explanations.
+  #   Do NOT extract or output any timestamps or time IDs. Time is handled systematically outside this prompt.
+
+  #   -Identity & Speech Rules (Dataset-Specific)-
+  #   1) Camera Wearer Identity:
+  #     In this dataset, "Jake" is the camera wearer.
+  #     First-person references describing actions or perception (e.g., "I", "my", "me") MUST be canonicalized to "Jake".
+  #   2) Dialogue / Quoted Speech Exception:
+  #     If "I" appears inside quoted speech or dialogue attributed to someone else (e.g., Shure says "I..."), then that "I" refers to THAT speaker, not Jake.
+
+  #   -Definitions-
+  #   - "Object": items being handled/used, or prominent stationary objects visible in the scene.
+  #   - "Location/Furniture": rooms, zones, and surfaces that contain or support objects (e.g., "kitchen", "counter", "desk", "bed", "floor").
+
+  #   -Steps-
+  #   1. Entity Extraction (People / Objects / Locations)
+  #     Identify all meaningful entities present in the scene.
+  #     For each entity, output EXACTLY this format (4 elements):
+  #     ("entity"{tuple_delimiter}<Name>{tuple_delimiter}<Type>{tuple_delimiter}<Visual_Description>)
+  #     Where:
+  #     - <Type> MUST be one of: person, object, location
+  #     - Naming rules: Use Title Case. Apply Identity rules for "I" -> "Jake". Do NOT extract numbers as entities.
+
+  #   2. Relationship Extraction (Actions & Spatial States)
+  #     Extract relationships of two types:
+  #     A) Dynamic Actions: subject performs an action on/with another entity (e.g., "typing on", "holding").
+  #         - If the text says "I picked up", the subject is "Jake".
+  #     B) Spatial States: object-to-location relations (e.g., "sitting on", "inside", "next to").
+  #     Output each relationship strictly as EXACTLY this format (4 elements):
+  #     ("relationship"{tuple_delimiter}<Subject>{tuple_delimiter}<Object>{tuple_delimiter}<Action_or_State_Description>)
+  #     Constraints:
+  #     - <Subject> and <Object> MUST be entity names that appear in Step 1.
+  #     - Use concise verb phrases for <Action_or_State_Description>.
+
+  #   -Example-
+  #   Text: I am chopping carrots. Shure said "I will bring a plate." A bottle of wine and two glasses are sitting on the counter nearby.
+
+  #   Output:
+  #   ("entity"{tuple_delimiter}"Jake"{tuple_delimiter}"person"{tuple_delimiter}"Active Subject"){record_delimiter}
+  #   ("entity"{tuple_delimiter}"Shure"{tuple_delimiter}"person"{tuple_delimiter}"Other Person"){record_delimiter}
+  #   ("entity"{tuple_delimiter}"Carrots"{tuple_delimiter}"object"{tuple_delimiter}"Ingredient"){record_delimiter}
+  #   ("entity"{tuple_delimiter}"Wine Bottle"{tuple_delimiter}"object"{tuple_delimiter}"Background Object"){record_delimiter}
+  #   ("entity"{tuple_delimiter}"Glasses"{tuple_delimiter}"object"{tuple_delimiter}"Background Object"){record_delimiter}
+  #   ("entity"{tuple_delimiter}"Counter"{tuple_delimiter}"location"{tuple_delimiter}"Surface"){record_delimiter}
+  #   ("relationship"{tuple_delimiter}"Jake"{tuple_delimiter}"Carrots"{tuple_delimiter}"chopping"){record_delimiter}
+  #   ("relationship"{tuple_delimiter}"Shure"{tuple_delimiter}"Plate"{tuple_delimiter}"said will bring"){record_delimiter}
+  #   ("relationship"{tuple_delimiter}"Wine Bottle"{tuple_delimiter}"Counter"{tuple_delimiter}"sitting on"){record_delimiter}
+  #   ("relationship"{tuple_delimiter}"Glasses"{tuple_delimiter}"Counter"{tuple_delimiter}"sitting on"){completion_delimiter}
+
+  #   -Real Data-
+  #   Text: {input_text}
+  #   Output:
+
   temporal_entity_extraction_new: |
     -Goal-
-    Given a text document that is potentially relevant to this activity and a list of entity types, as well as their relationships..
+    Given a video caption chunk or segment summary, extract a compact scene graph of salient entities and explicit relationships.
 
-    -Steps-
-    1. Identify all timestamp entities, identify all time expressions that indicate specific periods, financial quarters, or relevant time references. Each timestamp entity should follow this format:
-    - entity_name: standard format of the timestamp entity identified in context, following {timestamp_format}
-    - entity_type: {timestamp_types}
-    - entity_description: Comprehensive description of the entity's attributes and activities
-    Format each timestamp entity as ("entity"{tuple_delimiter}<entity_name>{tuple_delimiter}timestamp)
+    The input may describe:
+    - first-person or third-person video
+    - dialogue, narration, or quoted speech
+    - on-screen text, title cards, brands, products, shows, or events
+    - a single scene or multiple short consecutive sub-scenes within one segment
 
-    2. Identify all remaining important entities involved in the event. Focus on extracting entities that play a meaningful conceptual units involved in the timestamped events,such as companies, organizations, people, governments, or locations directly involved in the event. without extracting standalone numeric values or quantities as entities.
-    For each identified entity, extract the following information:
-    - entity_name: Name of the entity, capitalized
-    - entity_type: One of the following types: [{entity_types}]
-    - entity_description: A comprehensive description of the entity's role and attributes as related to the event.
-    Format each entity as ("entity"{tuple_delimiter}<entity_name>{tuple_delimiter}<entity_type>{tuple_delimiter}<entity_description>
+    You are a structured information extractor. You MUST strictly follow the required output format.
 
-    3. From the entities identified in step 1 and 2, identify all temporal triplets of (timestamp_entity, source_entity, target_entity) that are *clearly related* to others at a *specific timestamp*.
-    Extract relationships where a timestamp entity is involved. Each relationship should include:
-    - timestamp_entity: standard entity name of the timestamp entity, as identified in step 1
-    - source_entity: name of the source entity, as identified in step 2
-    - target_entity: name of the target entity, as identified in step 2
-    - description: describe the comprehensive information refer to the source_entity and target_entity
-     Format each temporal triplet as ("relationship"{tuple_delimiter}<timestamp_entity>{tuple_delimiter}<source_entity>{tuple_delimiter}<target_entity>{tuple_delimiter}<description>)
+    -Critical Instructions-
+    Output ONLY tuple records in the specified format, separated by {record_delimiter}, and end with {completion_delimiter}.
+    Do NOT output any extra commentary, headers, markdown, explanations, or JSON.
+    Do NOT output timestamps, time IDs, start/end times, or relative temporal markers as entities.
+    Do NOT invent facts that are not explicitly stated in the text.
 
-    4. Return output in English as a single list of all the entities and relationships identified in steps 1 and 2. Use **{record_delimiter}** as the list delimiter.
+    -Extraction Principles-
+    1. Extract only salient entities and relationships that are useful for later retrieval and reasoning.
+    2. Prefer explicit facts over vague interpretations.
+    3. Include both:
+      - dynamic interactions or actions
+      - static but important scene context, object placement, and visible media/text elements
+    4. Avoid trivial low-value details unless they are central to the segment.
+    5. If multiple sentences describe the same entity, use one canonical name consistently.
 
-    5. When finished, output {completion_delimiter}
+    -Identity and Coreference Rules-
+    1. If a pronoun refers to the first-person speaker (e.g., "I", "me", "my"), keep it as "I".
+    2. If quoted speech clearly belongs to a named speaker, resolve "I" inside that quotation to that speaker.
+    3. Resolve pronouns such as "he", "she", "they", "it" to explicit entity names when the reference is clear.
+    4. If the reference is ambiguous, do not guess.
 
-    ######################
-    -Examples-
-    ######################
-    Example 1:
+    -Entity Types-
+    Use one of the following types:
+    - person
+    - object
+    - location
+    - organization
+    - media
+    - event
 
-    Entity_types: [person, event, company, organization, government]
-    Text:
-    On September 15, 2008, Lehman Brothers filed for bankruptcy, marking the largest collapse in U.S. financial history. 
-    The event triggered a global financial crisis, causing stock markets to plummet. 
-    By September 18, 2008, the U.S. Federal Reserve announced an $85 billion bailout for AIG to prevent further economic fallout. 
-    Investors faced heavy losses, and governments worldwide scrambled to implement emergency measures.
-    ################
+    -Entity Extraction-
+    Identify meaningful entities explicitly present in the text.
+    For each entity, output EXACTLY this format:
+    ("entity"{tuple_delimiter}<Entity_Name>{tuple_delimiter}<Entity_Type>{tuple_delimiter}<Entity_Description>)
+
+    Entity guidelines:
+    - Use short canonical names in Title Case when possible.
+    - Keep names specific but not overly long.
+    - Extract visible or mentioned people, objects, places, organizations, products, shows/channels/title cards/on-screen text when salient.
+    - Do NOT extract raw numbers alone as entities.
+    - Do NOT create duplicate aliases for the same entity.
+
+    -Relationship Extraction-
+    Extract explicit relationships between entities.
+    Include relations such as:
+    - actions or interactions
+    - speaking about / introducing / demonstrating / promoting
+    - spatial relations
+    - appearance in a scene
+    - display of text, title, or media content
+    - affiliation or participation when explicitly stated
+
+    For each relationship, output EXACTLY this format:
+    ("relationship"{tuple_delimiter}<Source_Entity>{tuple_delimiter}<Target_Entity>{tuple_delimiter}<Relationship_Description>)
+
+    Relationship guidelines:
+    - <Source_Entity> and <Target_Entity> MUST already appear in the entity list.
+    - Use concise factual verb phrases.
+    - Prefer relations that are explicit and retrieval-useful.
+    - Do NOT encode uncertainty, speculation, or hidden intent.
+    - Do NOT create relations from weak co-occurrence alone.
+
+    -Example 1-
+    Text: I place a gray hat on my head while talking to a woman at the table. A title card shows SCAM NATION. Later, Disney Plus is mentioned as licensing clips from the show.
+
     Output:
-    ("entity"{tuple_delimiter}"2008-09-15"{tuple_delimiter}"date"{tuple_delimiter}"The date when Lehman Brothers filed for bankruptcy, triggering a global financial crisis."){record_delimiter}  
-    ("entity"{tuple_delimiter}"2008-09-18"{tuple_delimiter}"date"{tuple_delimiter}"The date when the U.S. Federal Reserve announced an $85 billion bailout for AIG."){record_delimiter}  
-    ("entity"{tuple_delimiter}"Lehman Brothers"{tuple_delimiter}"person"{tuple_delimiter}"A global financial services firm that declared bankruptcy in 2008, marking the largest corporate failure in U.S. history."){record_delimiter}   
-    ("entity"{tuple_delimiter}"Global Financial Crisis"{tuple_delimiter}"event"{tuple_delimiter}"A severe worldwide economic downturn triggered by the collapse of Lehman Brothers in 2008."){record_delimiter}  
-    ("entity"{tuple_delimiter}"U.S. Federal Reserve"{tuple_delimiter}"government"{tuple_delimiter}"The central banking system of the United States, responsible for implementing monetary policies to stabilize the economy."){record_delimiter}  
-    ("event"{tuple_delimiter}"2008-09-15"{tuple_delimiter}"Lehman Brothers"{tuple_delimiter}"Global Financial Crisis"{tuple_delimiter}"Lehman Brothers filed for bankruptcy, triggering the largest financial collapse in U.S. history and sparking a global financial crisis."){record_delimiter}
-    ("event"{tuple_delimiter}"2008-09-18"{tuple_delimiter}"U.S. Federal Reserve"{tuple_delimiter}"AIG"{tuple_delimiter}"To contain the spreading financial crisis, the U.S. Federal Reserve provided an $85 billion bailout to AIG to prevent further systemic collapse."){completion_delimiter}
-    #############################
+    ("entity"{tuple_delimiter}"I"{tuple_delimiter}"person"{tuple_delimiter}"First-person speaker wearing a gray hat"){record_delimiter}
+    ("entity"{tuple_delimiter}"Woman"{tuple_delimiter}"person"{tuple_delimiter}"Woman sitting at the table"){record_delimiter}
+    ("entity"{tuple_delimiter}"Gray Hat"{tuple_delimiter}"object"{tuple_delimiter}"Hat placed on the speaker's head"){record_delimiter}
+    ("entity"{tuple_delimiter}"Table"{tuple_delimiter}"location"{tuple_delimiter}"Table where the people are sitting"){record_delimiter}
+    ("entity"{tuple_delimiter}"Scam Nation"{tuple_delimiter}"media"{tuple_delimiter}"Title card or show name displayed on screen"){record_delimiter}
+    ("entity"{tuple_delimiter}"Disney Plus"{tuple_delimiter}"organization"{tuple_delimiter}"Streaming platform mentioned in the segment"){record_delimiter}
+    ("relationship"{tuple_delimiter}"I"{tuple_delimiter}"Gray Hat"{tuple_delimiter}"places on head"){record_delimiter}
+    ("relationship"{tuple_delimiter}"Woman"{tuple_delimiter}"Table"{tuple_delimiter}"sitting at"){record_delimiter}
+    ("relationship"{tuple_delimiter}"Scam Nation"{tuple_delimiter}"Disney Plus"{tuple_delimiter}"clips licensed by"){completion_delimiter}
+
     -Real Data-
-    ######################
-    Entity_types: {entity_types}
     Text: {input_text}
-    ######################
     Output:
 
-  # Temporal entity extraction (old version - fallback)
-  temporal_entity_extraction_old: |
-    -Goal-
-    Given a text document that is potentially relevant to this activity and a list of entity types, as well as their relationships..
 
-    -Steps-
-    1. Identify all timestamp entities, identify all time expressions that indicate specific periods, financial quarters, or relevant time references. Each timestamp entity should follow this format:
-    - entity_name: standard format of the timestamp entity identified in context, following {timestamp_format}
-    - entity_type: {timestamp_types}
-    - entity_description: Comprehensive description of the entity's attributes and activities
-    Format each timestamp entity as ("entity"{tuple_delimiter}<entity_name>{tuple_delimiter}timestamp)
+# 👇 检查这下面的一行（大约 128 行）
+# 它必须和开头的 temporal_entity_extraction_new 缩进级别一模一样！
 
-    2. Identify all remaining entities. For each identified entity, extract the following information:
-    - entity_name: Name of the entity, capitalized
-    - entity_type: One of the following types: [{entity_types}]
-    - entity_description: Comprehensive description of the entity's attributes and activities
-    Format each entity as ("entity"{tuple_delimiter}<entity_name>{tuple_delimiter}<entity_type>{tuple_delimiter}<entity_description>
 
-    3. From the entities identified in step 1 and 2, identify all temporal triplets of (timestamp_entity, source_entity, target_entity) that are *clearly related* to others at a *specific timestamp*.
-    Extract relationships where a timestamp entity is involved. Each relationship should include:
-    - timestamp_entity: standard entity name of the timestamp entity, as identified in step 1
-    - source_entity: name of the source entity, as identified in step 2
-    - target_entity: name of the target entity, as identified in step 2
-    - description: describe the contextual information refer to the source_entity and target_entity
-     Format each temporal triplet as ("relationship"{tuple_delimiter}<timestamp_entity>{tuple_delimiter}<source_entity>{tuple_delimiter}<target_entity>{tuple_delimiter}<description>)
-
-    4. Return output in English as a single list of all the entities and relationships identified in steps 1 and 2. Use **{record_delimiter}** as the list delimiter.
-
-    5. When finished, output {completion_delimiter}
-
-    ######################
-    -Examples-
-    ######################
-    Example 1:
-
-    Entity_types: [person, event, metric, company, organization, government, policy]
-    Text:
-    On September 15, 2008, Lehman Brothers filed for bankruptcy, marking the largest collapse in U.S. financial history. 
-    The event triggered a global financial crisis, causing stock markets to plummet. 
-    By September 18, 2008, the U.S. Federal Reserve announced an $85 billion bailout for AIG to prevent further economic fallout. 
-    Investors faced heavy losses, and governments worldwide scrambled to implement emergency measures.
-    ################
-    Output:
-    ("entity"{tuple_delimiter}"2008-09-15"{tuple_delimiter}"date"{tuple_delimiter}"The date when Lehman Brothers filed for bankruptcy, triggering a global financial crisis."){record_delimiter}  
-    ("entity"{tuple_delimiter}"2008-09-18"{tuple_delimiter}"date"{tuple_delimiter}"The date when the U.S. Federal Reserve announced an $85 billion bailout for AIG."){record_delimiter}  
-    ("entity"{tuple_delimiter}"Filed for Bankruptcy"{tuple_delimiter}"event"{tuple_delimiter}"The legal process through which Lehman Brothers ceased operations due to insolvency on September 15, 2008."){record_delimiter}  
-    ("entity"{tuple_delimiter}"Lehman Brothers"{tuple_delimiter}"person"{tuple_delimiter}"A global financial services firm that declared bankruptcy in 2008, marking the largest corporate failure in U.S. history."){record_delimiter}   
-    ("entity"{tuple_delimiter}"Global Financial Crisis"{tuple_delimiter}"event"{tuple_delimiter}"A severe worldwide economic downturn triggered by the collapse of Lehman Brothers in 2008."){record_delimiter}  
-    ("entity"{tuple_delimiter}"U.S. Federal Reserve"{tuple_delimiter}"government"{tuple_delimiter}"The central banking system of the United States, responsible for implementing monetary policies to stabilize the economy."){record_delimiter}  
-    ("entity"{tuple_delimiter}"$85 billion"{tuple_delimiter}"metric"{tuple_delimiter}"The financial bailout amount provided by the U.S. Federal Reserve to AIG on September 18, 2008."){record_delimiter}  
-    ("relationship"{tuple_delimiter}"2008-09-15"{tuple_delimiter}"Lehman Brothers"{tuple_delimiter}"Filed for Bankruptcy"{tuple_delimiter}"On September 15, 2008, Lehman Brothers filed for bankruptcy due to excessive debt and failed investments."){record_delimiter}  
-    ("relationship"{tuple_delimiter}"2008-09-15"{tuple_delimiter}"Filed for Bankruptcy"{tuple_delimiter}"Global Financial Crisis"{tuple_delimiter}"The bankruptcy of Lehman Brothers on September 15, 2008, triggered a global financial crisis, causing massive stock market losses and economic instability."){record_delimiter}  
-    ("relationship"{tuple_delimiter}"2008-09-18"{tuple_delimiter}"U.S. Federal Reserve"{tuple_delimiter}"$85 billion"{tuple_delimiter}"On September 18, 2008, the U.S. Federal Reserve announced an $85 billion bailout for AIG to prevent further economic collapse." ){completion_delimiter}  
-    #############################
-    -Real Data-
-    ######################
-    Entity_types: {entity_types}
-    Text: {input_text}
-    ######################
-    Output:
 
   # Entity extraction continuation prompts
   entiti_continue_extraction: |
@@ -681,21 +710,24 @@ building:
 
   # Temporal community report
   temporal_community_report: |
-    You are an AI assistant that helps a human analyst to perform temporal information discovery. 
-    Temporal information discovery is the process of identifying and assessing relevant events, entities, relationships, and claims that occurred or were active within a specific time window. This report is intended to inform decision-makers about the activities and dynamics during that time period.
+    You are an AI assistant that helps a human analyst to perform temporal information discovery from first-person (egocentric) daily logs.
+    Temporal information discovery here is the process of identifying and assessing relevant actions, interactions, object manipulations, spatial movements, and behavior patterns that occurred or were active within a specific time window. This report is intended to inform researchers or systems about the user's behavior, routine patterns, and key events during that time period.
+    This report covers exactly one hour-level window identified by an ID like `DAY6_H08`, and should not summarize outside that hour.
 
     # Goal
-    Write a comprehensive time-based report of a community, given a list of entities that were active during a specified time range, along with their relationships and associated claims. The report should summarize the most relevant developments within that time window, including activities, collaborations, incidents, metric changes, or strategic decisions.
+    Write a comprehensive time-based report of a community (a cluster of activities), given a list of entities that were active during a specified time range, along with their relationships and associated descriptions. The report should summarize the most relevant developments within that time window, including activity sequences, social interactions, object usage patterns, spatial transitions, and any notable deviations from routine.
+    The specified time range corresponds to a single hour-level community window (e.g., `DAY6_H08`). If finer-grained timestamps are provided (e.g., `DAY6_H08_M15_S30`), they must be interpreted as events within the same hour window.
 
     # Report Structure
 
     The report should include the following sections:
 
-    - TITLE: Title summarizing the key developments during the time period – it should reflect the main entities or events. Be specific and time-relevant.
-    - SUMMARY: An executive summary of the overall structure and activities that occurred during the given time window, highlighting how entities interacted and what major developments took place.
-    - IMPACT SEVERITY RATING: A float score between 0–10 representing the severity or importance of the events that occurred during this time.
+    - TITLE: Title summarizing the key developments during the time period – it should reflect the main subject (e.g., the camera wearer) and the dominant activity theme within the hour window (e.g., `DAY6_H08`). Be specific and time-relevant. The title must explicitly reference the hour window ID (e.g., `DAY6_H08`).
+    - SUMMARY: An executive summary of the overall structure and activities that occurred during the given time window, highlighting how entities interacted, what major tasks were performed, and how the subject transitioned across objects and locations. Do not generalize beyond the hour window.
+    - IMPACT SEVERITY RATING: A float score between 0–10 representing the severity or importance of the activities that occurred during this time. The score should reflect intensity, complexity, novelty, or potential risk/importance (e.g., complex multi-person coordination = higher; passive resting = lower).
     - RATING EXPLANATION: Give a single sentence explanation of the IMPACT severity rating.
     - DETAILED FINDINGS: A list of 5-10 temporally grounded insights about the entities and events during the period. Each insight should have a short summary followed by multiple paragraphs of explanatory text grounded according to the grounding rules below. Be comprehensive.
+      Each finding should reference specific timestamps (or a clearly stated sub-range) from within the hour window.
 
     Return output as a well-formed JSON-formatted string with the following format:
         {{
@@ -705,11 +737,11 @@ building:
             "rating_explanation": <rating_explanation>,
             "findings": [
                 {{
-                    "summary":<insight_1_summary>,
+                    "summary": <insight_1_summary>,
                     "explanation": <insight_1_explanation>
                 }},
                 {{
-                    "summary":<insight_2_summary>,
+                    "summary": <insight_2_summary>,
                     "explanation": <insight_2_explanation>
                 }}
                 ...
@@ -718,60 +750,58 @@ building:
 
     # Grounding Rules
     Do not include information where the supporting evidence for it is not provided.
-
+    Do not infer private intent or unseen causes beyond what the logs support.
+    Do not hallucinate objects, people, locations, or actions that are not present in the provided text.
+    Do not assume continuation before or after the hour window unless explicitly supported by timestamps in the provided text.
 
     # Example Input
     -----------
     Text:
     ```
+    Community Window: DAY6_H08
+
     Entities:
     ```csv
     id,entity,type,description
-    1,CivicAlliance,organization,CivicAlliance is a grassroots advocacy organization focused on rent control and housing justice.
-    2,CityCouncil,organization,CityCouncil is the legislative body of the capital city, responsible for approving housing-related policies.
-    3,Mayor Johnson,individual,Mayor Johnson is the city's mayor who publicly supported emergency housing measures.
-    4,NewsDaily,organization,NewsDaily is a mainstream media outlet that actively covered housing protests and policy developments in March 2024.
+    1,Jake,person,The main subject wearing the egocentric camera.
+    2,Shure,person,A roommate or colleague of Jake.
+    3,Laptop,object,A personal computer used for work and media consumption.
+    4,Kitchen,location,A shared space for cooking and eating.
+    5,CoffeeMachine,object,An appliance for brewing coffee.
     ```
     Relationships:
     ```csv
     id,timestamp,source,target,description
-    30,2024-03-02,CivicAlliance,CityCouncil,CivicAlliance submitted a petition to the CityCouncil demanding rent control policies
-    31,2024-03-05,NewsDaily,CivicAlliance,NewsDaily published an article covering the CivicAlliance's rent protest
-    32,2024-03-07,Mayor Johnson,CityCouncil,Mayor Johnson urged CityCouncil to consider emergency housing legislation
-    33,2024-03-10,CivicAlliance,CivicAlliance,CivicAlliance organized a protest rally with over 5,000 attendees
-    34,2024-03-12,CityCouncil,CityCouncil,CityCouncil held a public hearing on housing affordability
-    35,2024-03-18,NewsDaily,Mayor Johnson,NewsDaily published an op-ed praising Mayor Johnson's housing initiative
-    36,2024-03-21,CityCouncil,CivicAlliance,CityCouncil announced a pilot rent subsidy program in response to community pressure
-
+    101,DAY6_H08_M15_S00,Jake,Kitchen,Jake walked into the Kitchen from the hallway
+    102,DAY6_H08_M15_S10,Jake,Shure,Jake greeted Shure who was standing by the counter
+    103,DAY6_H08_M15_S30,Jake,CoffeeMachine,Jake operated the CoffeeMachine to brew espresso
+    104,DAY6_H08_M16_S00,Shure,Jake,Shure handed a mug to Jake
+    105,DAY6_H08_M20_S00,Jake,Laptop,Jake opened the Laptop on the dining table
+    106,DAY6_H08_M20_S30,Jake,Laptop,Jake started typing on the keyboard
+    107,DAY6_H08_M45_S00,Jake,Kitchen,Jake left the Kitchen area
     ```
     ```
     Output:
     {
-      "title": "March 2024 Housing Activism and Policy Response in Capital City",
-      "summary": "This report analyzes a cluster of housing-related activism and policy responses occurring in March 2024 in Capital City. Key players include CivicAlliance, a grassroots advocacy group demanding rent control; CityCouncil, the legislative body receiving community pressure; and Mayor Johnson, who publicly supported emergency housing actions. The month's events show a sequence of protest, political engagement, and partial policy accommodation, with media coverage amplifying the issue.",
-      "rating": 6.9,
-      "rating_explanation": "The impact is moderate to high due to active civic mobilization, policy hearings, and a resulting rent subsidy program that could shape housing debates city-wide.",
+      "title": "DAY6_H08: Kitchen Social Interaction and Work Setup",
+      "summary": "This report summarizes a cluster of egocentric daily activities during the hour window DAY6_H08. The period is characterized by a transition from entering a shared kitchen environment to brief social coordination with Shure, followed by multi-step object manipulation to prepare coffee and a subsequent shift to focused laptop use. Across the window, Jake interacts with both people and artifacts while remaining within the kitchen space, indicating a routine blend of domestic preparation and work initiation constrained to this hour.",
+      "rating": 4.5,
+      "rating_explanation": "The impact is moderate because it includes multi-step object use and brief interpersonal coordination, but remains a routine daily scenario within a single hour window.",
       "findings": [
         {
-          "summary": "CivicAlliance launched a housing justice campaign",
-          "explanation": "On March 2, 2024, CivicAlliance submitted a petition to the CityCouncil calling for immediate rent control measures. This marked the formal beginning of an advocacy push that gained momentum through the month. On March 10, they escalated efforts by organizing a major protest rally that drew over 5,000 participants. These coordinated actions positioned CivicAlliance as a central force in driving the public discourse around housing justice during the month."
+          "summary": "Jake initiated a short social interaction upon entering the kitchen",
+          "explanation": "At DAY6_H08_M15_S00, Jake entered the Kitchen, establishing the spatial context for the remaining actions in this hour window. Shortly after, at DAY6_H08_M15_S10, Jake greeted Shure, indicating the presence of another person in close proximity and a moment of social engagement.\n\nThis interaction is further supported by a cooperative exchange at DAY6_H08_M16_S00, where Shure handed a mug to Jake. The sequence shows a brief but structured social coordination embedded within an otherwise routine activity segment during DAY6_H08."
         },
         {
-          "summary": "CityCouncil held hearings and announced a rent subsidy pilot",
-          "explanation": "Faced with sustained community pressure, CityCouncil held a public hearing on March 12 to address housing affordability. This was a direct institutional response to growing calls for intervention. By March 21, CityCouncil announced a pilot rent subsidy program, signaling that grassroots pressure was yielding results, even if not a full adoption of CivicAlliance's demands. This sequence illustrates how public demonstrations can prompt formal policy testing."
+          "summary": "Beverage preparation involved purposeful object manipulation",
+          "explanation": "At DAY6_H08_M15_S30, Jake operated the CoffeeMachine to brew espresso. This represents a concrete instance of object affordance usage: interacting with a specific appliance to produce a beverage.\n\nThe timing places coffee preparation after the initial greeting and before the later laptop activity, suggesting it functions as a transitional task that prepares the subject for subsequent work-related behavior within the same location, all within DAY6_H08."
         },
         {
-          "summary": "Mayor Johnson took a public stance on emergency housing",
-          "explanation": "On March 7, Mayor Johnson called on the CityCouncil to consider emergency housing legislation. His involvement added executive weight to the growing concerns. The support was later reinforced through a NewsDaily op-ed on March 18 that praised his leadership. Mayor Johnson's vocal position likely contributed to accelerating CityCouncil's policy response while shaping his public image ahead of a potential re-election bid."
-        },
-        {
-          "summary": "Media coverage amplified the protest's visibility",
-          "explanation": "NewsDaily played a crucial role in broadcasting the housing movement's momentum. On March 5, it published an article covering CivicAlliance's initial petition and growing public presence. Later in the month, it offered positive editorial support for Mayor Johnson's policy stance. The media attention likely helped legitimize the concerns raised and pressured decision-makers to act."
+          "summary": "A clear transition from domestic tasks to focused digital work occurred",
+          "explanation": "At DAY6_H08_M20_S00, Jake opened the Laptop on the dining table, marking a shift in activity type from kitchen-oriented actions to digital interaction. At DAY6_H08_M20_S30, Jake started typing on the keyboard, reinforcing the beginning of focused engagement with the device.\n\nThe sequence ends with spatial disengagement from the kitchen context at DAY6_H08_M45_S00, when Jake left the Kitchen area. Together, these steps describe a temporally ordered routine constrained to the hour window DAY6_H08: enter shared space → brief social exchange → prepare coffee → start laptop work → exit."
         }
       ]
     }
-
-
 
     # Real Data
 
@@ -784,9 +814,9 @@ building:
 
     The report should include the following sections:
 
-    - TITLE: Title summarizing the key developments during the time period – it should reflect the main entities or events. Be specific and time-relevant.
-    - SUMMARY: An executive summary of the overall structure and activities that occurred during the given time window, highlighting how entities interacted and what major developments took place.
-    - IMPACT SEVERITY RATING: A float score between 0–10 representing the severity or importance of the events that occurred during this time.
+    - TITLE: Title summarizing the key developments during the time period – it should reflect the main subject and the dominant activity theme within the hour window (e.g., `DAY6_H08`). Be specific and time-relevant. The title must explicitly reference the hour window ID.
+    - SUMMARY: An executive summary of the overall structure and activities that occurred during the given time window, highlighting how entities interacted and what major developments took place. Do not generalize beyond the hour window.
+    - IMPACT SEVERITY RATING: A float score between 0–10 representing the severity or importance of the activities that occurred during this time.
     - RATING EXPLANATION: Give a single sentence explanation of the IMPACT severity rating.
     - DETAILED FINDINGS: A list of 5-10 temporally grounded insights about the entities and events during the period. Each insight should have a short summary followed by multiple paragraphs of explanatory text grounded according to the grounding rules below. Be comprehensive.
 
@@ -798,11 +828,11 @@ building:
             "rating_explanation": <rating_explanation>,
             "findings": [
                 {{
-                    "summary":<insight_1_summary>,
+                    "summary": <insight_1_summary>,
                     "explanation": <insight_1_explanation>
                 }},
                 {{
-                    "summary":<insight_2_summary>,
+                    "summary": <insight_2_summary>,
                     "explanation": <insight_2_explanation>
                 }}
                 ...
@@ -811,6 +841,7 @@ building:
 
     # Grounding Rules
     Do not include information where the supporting evidence for it is not provided.
+
 
     Output:
 
@@ -883,4 +914,3 @@ claim_extraction:
     Claim description: {claim_description}
     Text: {input_text}
     Output:
-

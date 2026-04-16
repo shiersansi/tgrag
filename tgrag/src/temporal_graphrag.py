@@ -153,7 +153,7 @@ class TemporalGraphRAG:
 
     # text embedding
     embedding_func: EmbeddingFunc = field(default_factory=lambda: openai_embedding)
-    embedding_batch_num: int = 32
+    embedding_batch_num: int = 16
     embedding_func_max_async: int = 16
     query_better_than_threshold: float = 0.2
     enable_entity_retrieval: bool = False
@@ -394,10 +394,31 @@ class TemporalGraphRAG:
             if isinstance(dict_or_dicts, dict):
                 dict_or_dicts = [dict_or_dicts]
             # ---------- new docs
-            new_doc_dicts = {
-                compute_mdhash_id(c['doc'].strip(), prefix="doc-"): {"doc": c['doc'].strip(), "title": c['title'].strip()}
-                for c in dict_or_dicts
-            }
+            # ---------- new docs (适配 EgoLife 视频数据)
+            new_doc_dicts = {}
+            for c in dict_or_dicts:
+                # 提取文本内容，同时兼容你的 'text' 字段和老系统的 'doc' 字段
+                doc_text = c.get('text', c.get('doc', '')).strip()
+                if not doc_text:
+                    continue
+                
+                # 提取你的时间元数据
+                date_str = c.get('date', 'DAY1')
+                start_time_str = str(c.get('start_time', '00000000'))
+                end_time_str = str(c.get('end_time', '00000000'))
+                
+                # 生成唯一ID，把时间和文本内容拼在一起计算 Hash，防止重复片段冲突
+                doc_id = compute_mdhash_id(f"{date_str}_{start_time_str}_{doc_text}", prefix="doc-")
+                
+                new_doc_dicts[doc_id] = {
+                    "doc": doc_text,             # 兼容老系统必须存在的 doc 字段
+                    "title": f"Video_{date_str}_{start_time_str}", # 自动生成一个带有时间戳的 Title
+                    "content": doc_text,         # 确保文本内容被保存
+                    "date": date_str,            # --- 以下是将你的元数据透传到底层 ---
+                    "start_time": start_time_str,
+                    "end_time": end_time_str,
+                    "raw_text": doc_text         # 完整保留原始文本供 Socratic Agent 检索使用
+                }
             _add_doc_keys = await self.full_docs.filter_keys(list(new_doc_dicts.keys()))
             new_doc_dicts = {k: v for k, v in new_doc_dicts.items() if k in _add_doc_keys}
             if not len(new_doc_dicts):
@@ -456,10 +477,10 @@ class TemporalGraphRAG:
                         global_config=asdict(self),
                         using_amazon_bedrock=self.using_amazon_bedrock,
                     ),
-                    timeout=21600  
+                    timeout=72000,
                 )
             except asyncio.TimeoutError:
-                logger.error("Entity extraction timed out after 6 hours. This may indicate an issue with the LLM or network connectivity, or the dataset is too large.")
+                logger.error("Entity extraction timed out after 20 hours. This may indicate an issue with the LLM or network connectivity, or the dataset is too large.")
                 raise
             if maybe_new_kg is None:
                 logger.warning("No new entities found")
@@ -477,7 +498,7 @@ class TemporalGraphRAG:
             )
 
             # Generate community reports only if enabled
-            if self.enable_community_summary:
+            if False:
                 logger.info("[Generating Community Reports]...")
                 await generate_temporal_report(
                     self.community_reports,
@@ -542,4 +563,3 @@ class TemporalGraphRAG:
                 continue
             tasks.append(cast(StorageNameSpace, storage_inst).index_done_callback())
         await asyncio.gather(*tasks)
-

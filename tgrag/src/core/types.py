@@ -111,18 +111,16 @@ class QueryParam:
 # TypedDict schemas for data structures
 
 class TextChunkSchema(TypedDict):
-    """Schema for text chunks.
-    
-    Attributes:
-        tokens: Number of tokens in the chunk
-        content: Text content of the chunk
-        full_doc_id: ID of the parent document
-        chunk_order_index: Order index of this chunk within the document
-    """
+    """Schema for text chunks."""
     tokens: int
     content: str
     full_doc_id: str
     chunk_order_index: int
+    # 👇 --- 新增：为 EgoLife 长视频数据定制的元数据 --- 👇
+    date: str
+    start_time: str
+    end_time: str
+    raw_text: str
 
 
 class SingleCommunitySchema(TypedDict):
