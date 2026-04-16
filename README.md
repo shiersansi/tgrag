@@ -1,13 +1,5 @@
-# Temporal-GraphRAG (TG-RAG)
+修改
 
-![arXiv](https://img.shields.io/badge/arXiv-2510.13590-b31b1b.svg)
-[![Hugging Face Dataset](https://img.shields.io/badge/🤗%20Hugging%20Face-Dataset-yellow)](https://huggingface.co/datasets/austinmyc/ECT-QA)
-
-Official implementation of **"RAG Meets Temporal Graphs: Time-Sensitive Modeling and Retrieval for Evolving Knowledge"**.
-
-## Overview
-
-Temporal-GraphRAG (TG-RAG) addresses the temporal blindness in conventional RAG systems by modeling knowledge as a bi-level temporal graph. This enables precise time-aware retrieval and efficient incremental updates as corpora evolve.
 
 **Key Advantages:**
 - 🕐 Explicit temporal fact representation
